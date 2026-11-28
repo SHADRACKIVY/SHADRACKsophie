@@ -223,7 +223,7 @@ def session_user(handler, touch=True):
         return None
     entry = SESSIONS[token]
     last = float(entry.get('last_activity', 0))
-    idle = max(1, int(float(core.get_setting('idle_timeout_minutes', '2')) * 60))
+    idle = max(1, int(float(core.get_setting('idle_timeout_minutes', '60')) * 60))
     current_ts = time.time()
     if last and current_ts - last > idle:
         uid = int(entry.get('uid', 0))
@@ -396,7 +396,7 @@ def layout(u, title, content, active='', subtitle='Business control center'):
         _switch_banner=f'''<section class="card" style="border:2px solid #c99635;margin-bottom:12px"><strong>ADMINISTRATOR ACCOUNT SWITCH</strong><div class="muted">You are currently working as {esc(u.get('full_name'))} ({esc(role_display(role))}). All actions are subject to this account's normal permissions and branch restrictions.</div><form method="post" action="/admin/return-user" style="margin-top:8px">{csrf_input(CURRENT_HANDLER)}<button class="btn gold" type="submit">RETURN TO ADMINISTRATOR ACCOUNT</button></form></section>'''
     home_href='/' if dashboard_enabled and allowed(u,'VIEW_DASHBOARD') else '/sales'
     role_label={'ADMIN':setting_label('role_admin_label','ADMINISTRATOR / DEVELOPER'),'MANAGEMENT':setting_label('role_management_label','MANAGEMENT'),'SALES':setting_label('role_sales_label','SALES PERSON')}.get(role,role)
-    idle_ms=int(float(settings.get('idle_timeout_minutes','2'))*60*1000)
+    idle_ms=int(float(settings.get('idle_timeout_minutes','60'))*60*1000)
     refresh_s=max(2,int(float(settings.get('live_refresh_seconds','5'))))
     # Outstanding credit invoices automatically surface once their contractual due date arrives.
     credit_alert_html=''
@@ -1227,7 +1227,7 @@ def active_user_count():
     try:
         idle_seconds = max(1, int(float(core.get_setting('idle_timeout_minutes', '2')) * 60))
     except Exception:
-        idle_seconds = 120
+        idle_seconds = 3600
     cutoff = time.time() - idle_seconds
     count = 0
     for token, entry in list(SESSIONS.items()):
