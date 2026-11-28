@@ -718,7 +718,7 @@ def dashboard(branch_id=None):
     return {'today_sales':rev,'transactions':s['n'],'expenses':p['v'],'mpesa':mp['v'],'cash':cash['v'],'credit_collections':float(credit_collections or 0),'today_cogs':cv,'today_gross_profit':float(all_revenue or 0)-cv,'cogs_lines':int(cogs['n'] or 0),'cogs_missing_lines':int(cogs['missing'] or 0),'cogs_estimated_lines':int(cogs['estimated'] or 0),'stock_value':stock['v'],'stock_retail_value':stock['retail_v'],'stock_units':stock['units'],'low_stock':stock['low'] or 0}
 
 def live_monitoring(branch_id=None):
-    c=db.c(); nowdt=now(); cutoff=(dt.datetime.now(dt.timezone.utc).timestamp()-int(float(get_setting('idle_timeout_minutes','2'))*60))
+    c=db.c(); nowdt=now(); cutoff=(dt.datetime.now(dt.timezone.utc).timestamp()-int(float(get_setting('idle_timeout_minutes','60'))*60))
     active_users=0
     for v in SESSIONS.values():
         last=v.get('last_activity',0) if isinstance(v,dict) else 0
