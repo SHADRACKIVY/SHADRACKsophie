@@ -1225,7 +1225,7 @@ def home_page(u, query=None):
 def active_user_count():
     """Count authenticated sessions that have not exceeded the configured inactivity timeout."""
     try:
-        idle_seconds = max(1, int(float(core.get_setting('idle_timeout_minutes', '2')) * 60))
+        idle_seconds = max(1, int(float(core.get_setting('idle_timeout_minutes', '60')) * 60))
     except Exception:
         idle_seconds = 3600
     cutoff = time.time() - idle_seconds
