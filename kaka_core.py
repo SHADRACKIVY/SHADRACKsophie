@@ -260,8 +260,8 @@ class DB:
             'report_footer':'Powered by SHADYTECHSOLUTIONS',
             'dashboard_enabled':'YES',
             'currency':'KSh',
-            'idle_timeout_seconds':'120',
-            'idle_timeout_minutes':'2',
+            'idle_timeout_seconds':'3600',
+            'idle_timeout_minutes':'60',
             'live_refresh_seconds':'5',
             'default_reorder_level':'5',
             'default_unit':'bottle',
@@ -310,6 +310,9 @@ class DB:
         t=now_str()
         for k,v in defaults.items():
             c.execute('INSERT OR IGNORE INTO settings(key,value,updated_at,updated_by) VALUES(?,?,?,NULL)',(k,str(v),t))
+        # One-time migration from the former two-minute default to one hour; preserve later administrator choices.
+        c.execute("UPDATE settings SET value='60',updated_at=? WHERE key='idle_timeout_minutes' AND value='2'",(t,))
+        c.execute("UPDATE settings SET value='3600',updated_at=? WHERE key='idle_timeout_seconds' AND value='120'",(t,))
         # MONTEZ rebrand migration: update only legacy built-in KAKA defaults.
         # Preserve administrator-customized settings and all historical transaction records.
         c.execute("UPDATE settings SET value='MONTEZ LIQUOR',updated_at=? WHERE key='business_name' AND value IN ('KAKA LIQUOR WINES AND SPIRIT','KAKA LIQUOR')",(t,))
@@ -431,7 +434,7 @@ def user_from(h, touch=True):
     else:
         uid=entry; last=0
     now_ts=dt.datetime.now(dt.timezone.utc).timestamp()
-    idle_seconds=max(1,int(float(get_setting('idle_timeout_minutes','2'))*60))
+    idle_seconds=max(1,int(float(get_setting('idle_timeout_minutes','60'))*60))
     if last and now_ts-last > idle_seconds:
         try:
             c=db.c(); r=c.execute('SELECT * FROM users WHERE id=? AND active=1',(uid,)).fetchone()
