@@ -563,6 +563,7 @@ def validate_payments(c, payments, total):
 def create_sale(u, data):
     cart=data.get('cart') or []; payments=data.get('payments') or []; customer=data.get('customer') or {}; credit=data.get('credit') or None; sale_type=str(data.get('sale_type','RETAIL') or 'RETAIL').upper()
     if sale_type not in ('RETAIL','WHOLESALE'): raise ValueError('Sale type must be Retail or Wholesale.')
+    if credit and str(get_setting('allow_credit_sales','YES')).upper()!='YES': raise ValueError('Credit sales are disabled in Administrator Settings.')
     if not cart: raise ValueError('Cart is empty.')
     c=db.c()
     try:
