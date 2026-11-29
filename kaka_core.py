@@ -681,16 +681,71 @@ def customers():
     c=db.c(); rows=c.execute('SELECT * FROM customers WHERE active=1 ORDER BY full_name').fetchall(); c.close(); return [dict(r) for r in rows]
 
 def business_performance(start, end, branch_id=None):
-    """Return business performance for one branch or the whole company."""
+    """Return accrual-based trading performance and separately tracked cash collections."""
     d=pl_summary(start,end,branch_id)
-    revenue=float(d.get('revenue',0) or 0); gross=float(d.get('gross_profit',0) or 0); expenses=float(d.get('expenses',0) or 0); net=float(d.get('net_profit',0) or 0)
+    revenue=float(d.get('revenue',0) or 0); cogs=float(d.get('cogs',0) or 0)
+    gross=float(d.get('gross_profit',0) or 0); expenses=float(d.get('expenses',0) or 0); net=float(d.get('net_profit',0) or 0)
+    scope=' AND s.branch_id=?' if branch_id is not None else ''
+    args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
+    c=db.c()
+    try:
+        channels=c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN s.total ELSE 0 END),0) retail_sales,
+            COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN s.total ELSE 0 END),0) wholesale_sales,
+            COALESCE(SUM(CASE WHEN s.customer_type='CREDIT' THEN s.total ELSE 0 END),0) credit_sales,
+            COUNT(*) transactions
+            FROM sales s WHERE s.sold_at BETWEEN ? AND ?'''+scope,args).fetchone()
+        units=c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,
+            COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units
+            FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+            WHERE s.sold_at BETWEEN ? AND ?'''+scope,args).fetchone()
+        paid=c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN sp.payment_method='CASH' THEN sp.amount ELSE 0 END),0) cash_sales,
+            COALESCE(SUM(CASE WHEN sp.payment_method='MPESA' THEN sp.amount ELSE 0 END),0) mpesa_sales
+            FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+            WHERE s.sold_at BETWEEN ? AND ?'''+scope,args).fetchone()
+        recovery_scope=' AND s.branch_id=?' if branch_id is not None else ''
+        recovery_args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
+        recoveries=c.execute('''SELECT
+            COALESCE(SUM(cp.amount),0) credit_recoveries,
+            COALESCE(SUM(CASE WHEN cp.payment_method='CASH' THEN cp.amount ELSE 0 END),0) credit_recoveries_cash,
+            COALESCE(SUM(CASE WHEN cp.payment_method='MPESA' THEN cp.amount ELSE 0 END),0) credit_recoveries_mpesa
+            FROM credit_payments cp
+            JOIN credit_accounts ca ON ca.id=cp.credit_id
+            JOIN sales s ON s.id=ca.sale_id
+            WHERE cp.payment_date BETWEEN ? AND ?'''+recovery_scope,recovery_args).fetchone()
+    finally:
+        c.close()
     basis=str(get_setting('performance_basis','NET_PROFIT_MARGIN') or 'NET_PROFIT_MARGIN').upper()
-    if basis=='GROSS_PROFIT_MARGIN': numerator=gross; pct=(gross/revenue*100.0) if revenue else 0.0; label='Gross Profit Margin'
-    elif basis=='SALES_LESS_EXPENSES': numerator=revenue-expenses; pct=(numerator/revenue*100.0) if revenue else 0.0; label='Sales Less Expenses'
-    else: numerator=net; pct=(net/revenue*100.0) if revenue else 0.0; label='Net Profit Margin'
-    threshold=int(float(get_setting('performance_green_threshold_pct','50') or 50))
-    status='PROFIT' if numerator>=0 else 'LOSS'; traffic='GREEN' if status=='PROFIT' and pct>=threshold else 'RED'; score=max(0.0,min(100.0,pct))
-    return {'percentage':pct,'score':score,'threshold':threshold,'status':status,'traffic':traffic,'basis':basis,'label':label,'revenue':revenue,'gross_profit':gross,'expenses':expenses,'net_profit':net,'start':start,'end':end}
+    if basis=='GROSS_PROFIT_MARGIN':
+        numerator=gross; pct=(gross/revenue*100.0) if revenue else 0.0; label='Gross Profit Margin'
+    elif basis=='SALES_LESS_EXPENSES':
+        numerator=revenue-expenses; pct=(numerator/revenue*100.0) if revenue else 0.0; label='Sales Less Expenses'
+    else:
+        numerator=net; pct=(net/revenue*100.0) if revenue else 0.0; label='Net Profit Margin'
+    threshold=max(1,min(100,int(float(get_setting('performance_green_threshold_pct','50') or 50))))
+    status='PROFIT' if numerator>=0 else 'LOSS'
+    traffic='GREEN' if status=='PROFIT' and pct>=threshold else 'RED'
+    score=max(0.0,min(100.0,pct))
+    cash_sales=float(paid['cash_sales'] or 0); mpesa_sales=float(paid['mpesa_sales'] or 0)
+    credit_sales=float(channels['credit_sales'] or 0)
+    unallocated=revenue-cash_sales-mpesa_sales-credit_sales
+    return {
+        'percentage':pct,'score':score,'threshold':threshold,'status':status,'traffic':traffic,
+        'basis':basis,'label':label,'revenue':revenue,'cogs':cogs,'gross_profit':gross,
+        'expenses':expenses,'net_profit':net,'retail_sales':float(channels['retail_sales'] or 0),
+        'wholesale_sales':float(channels['wholesale_sales'] or 0),'credit_sales':credit_sales,
+        'retail_units':float(units['retail_units'] or 0),'wholesale_units':float(units['wholesale_units'] or 0),
+        'cash_sales':cash_sales,'mpesa_sales':mpesa_sales,'unallocated_sales':unallocated,
+        'credit_recoveries':float(recoveries['credit_recoveries'] or 0),
+        'credit_recoveries_cash':float(recoveries['credit_recoveries_cash'] or 0),
+        'credit_recoveries_mpesa':float(recoveries['credit_recoveries_mpesa'] or 0),
+        'cogs_coverage_pct':float(d.get('cogs_coverage_pct',100) or 0),
+        'cogs_missing_lines':int(d.get('cogs_missing_lines',0) or 0),
+        'cogs_estimated_lines':int(d.get('cogs_estimated_lines',0) or 0),
+        'transactions':int(channels['transactions'] or 0),'start':start,'end':end
+    }
 
 def dashboard(branch_id=None):
     c=db.c(); today=now().strftime('%Y-%m-%d')
