@@ -1661,16 +1661,19 @@ def reports_page(u, form=None, message='', query=None):
     return layout(u,'Reports',content,'/reports','End day, week, monthly and custom reporting')
 
 def product_price_list_rows(branch_id=None):
-    """Use the same live price fields displayed and edited in Product Registration."""
+    """Read live selling prices and current buying cost from Product Registration / branch stock."""
     c=core.db.c()
     try:
         bid=int(branch_id or 0)
         return [dict(r) for r in c.execute('''SELECT p.id,p.name,p.active,
             COALESCE(bs.sell_price,p.sell_price) AS retail_price,
-            COALESCE(bs.wholesale_price,p.wholesale_price,p.sell_price) AS wholesale_price
+            COALESCE(bs.wholesale_price,p.wholesale_price,p.sell_price) AS wholesale_price,
+            CASE WHEN ?>0 THEN COALESCE(bs.buy_price,bs.avg_cost,p.avg_cost,0)
+                 ELSE COALESCE((SELECT AVG(NULLIF(bs_all.buy_price,0)) FROM branch_stock bs_all WHERE bs_all.product_id=p.id),p.avg_cost,0)
+            END AS buying_price
             FROM products p
             LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?
-            ORDER BY p.active DESC,p.name COLLATE NOCASE''',(bid,)).fetchall()]
+            ORDER BY p.active DESC,p.name COLLATE NOCASE''',(bid,bid)).fetchall()]
     finally:
         c.close()
 
@@ -1707,7 +1710,7 @@ def stock_report_page(u, form=None, query=None):
     if role=='ADMIN': stock_headers.append('Physical Count (Edit)')
     # A dedicated, easy-to-read price list is shown for every product in the stock report.
     price_rows=product_price_list_rows(branch_id)
-    price_list=html_table(['Product Name','Retail Selling Price','Wholesale Selling Price'],[[esc(r['name']),money(r['retail_price']),money(r['wholesale_price'])] for r in price_rows],'No products found in Product Registration.')
+    price_list=html_table(['Product Name','Buying Price (KSh)','Retail Selling Price (KSh)','Wholesale Selling Price (KSh)'],[[esc(r['name']),money(r['buying_price']),money(r['retail_price']),money(r['wholesale_price'])] for r in price_rows],'No products found in Product Registration.')
     price_list=price_list.replace('<table','<table id="stock_price_list_table"',1)
     table=html_table(stock_headers,stock_rows)
     table=table.replace('<table','<table id="stock_report_table"',1)
@@ -2133,8 +2136,8 @@ def export_report_v2(handler, u, qs):
         require_perm_user(u,'VIEW_STOCK')
         bid=branch_scope_for(u,qs)
         rows=product_price_list_rows(bid)
-        headers=['Product Name','Retail Selling Price (KSh)','Wholesale Selling Price (KSh)']
-        data=[[r['name'],r['retail_price'],r['wholesale_price']] for r in rows]
+        headers=['Product Name','Buying Price (KSh)','Retail Selling Price (KSh)','Wholesale Selling Price (KSh)']
+        data=[[r['name'],r['buying_price'],r['retail_price'],r['wholesale_price']] for r in rows]
         st=core.get_settings()
         scope='ALL BRANCHES / COMPANY TOTAL' if bid is None else 'SELECTED BRANCH'
         title=f"{st.get('business_name',APP_NAME)} · PRODUCT PRICE LIST · {scope}"
