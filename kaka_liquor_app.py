@@ -1724,14 +1724,19 @@ def stock_report_page(u, form=None, query=None):
     sold_units=sum(float(r.get('sold') or 0) for r in rows)
     adjustment_units=sum(float(r.get('adjustments') or 0) for r in rows)
     closing_units=sum(float(r.get('closing') or 0) for r in rows)
-    stock_movement_summary=f'''<div class="grid kpis" style="margin-top:12px"><section class="card kpi"><div class="label">OPENING STOCK</div><strong>{opening_units:,.3f}</strong><div class="muted">Units at start of selected period</div></section><section class="card kpi"><div class="label">PURCHASES RECEIVED</div><strong>{purchased_units:,.3f}</strong><div class="muted">Units added during selected period</div></section><section class="card kpi"><div class="label">STOCK SOLD</div><strong>{sold_units:,.3f}</strong><div class="muted">Units sold during selected period</div></section><section class="card kpi"><div class="label">STOCK ADJUSTMENTS</div><strong>{adjustment_units:,.3f}</strong><div class="muted">Net stock corrections and other movements</div></section><section class="card kpi"><div class="label">CLOSING STOCK</div><strong>{closing_units:,.3f}</strong><div class="muted">Units remaining at end of selected period</div></section></div>'''
+    current_stock_units=sum(float(r.get('stock') or 0) for r in rows)
+    ledger_variance=sum(float(r.get('ledger_variance') or 0) for r in rows)
+    current_stock_cost=sum(float(r.get('stock_value') or 0) for r in rows)
+    current_potential_retail=sum(float(r.get('stock_retail_value') or 0) for r in rows)
+    stock_movement_summary=f'''<div class="grid kpis" style="margin-top:12px"><section class="card kpi"><div class="label">OPENING STOCK</div><strong>{opening_units:,.3f}</strong><div class="muted">Units at start of selected period</div></section><section class="card kpi"><div class="label">PURCHASES RECEIVED</div><strong>{purchased_units:,.3f}</strong><div class="muted">Units added in selected period</div></section><section class="card kpi"><div class="label">STOCK SOLD</div><strong>{sold_units:,.3f}</strong><div class="muted">Units sold in selected period</div></section><section class="card kpi"><div class="label">STOCK ADJUSTMENTS</div><strong>{adjustment_units:,.3f}</strong><div class="muted">Net corrections and transfers</div></section><section class="card kpi"><div class="label">PERIOD CLOSING STOCK</div><strong>{closing_units:,.3f}</strong><div class="muted">Opening + Purchases − Sales ± Adjustments</div></section><section class="card kpi"><div class="label">CURRENT STOCK NOW</div><strong>{current_stock_units:,.3f}</strong><div class="muted">Live physical balances across selected branch scope</div></section><section class="card kpi"><div class="label">CURRENT STOCK VALUE AT COST</div><strong>{money(current_stock_cost)}</strong><div class="muted">Sum of each branch quantity × its average cost</div></section><section class="card kpi"><div class="label">CURRENT POTENTIAL RETAIL VALUE</div><strong>{money(current_potential_retail)}</strong><div class="muted">Sum of each branch quantity × its retail price</div></section><section class="card kpi"><div class="label">CURRENT MINUS PERIOD CLOSING</div><strong>{ledger_variance:,.3f}</strong><div class="muted">Can reflect later movements after the selected report end time</div></section></div>'''
+
     total_retail_units=sum(float(r['retail_units']) for r in rows); total_wholesale_units=sum(float(r['wholesale_units']) for r in rows); total_units=total_retail_units+total_wholesale_units
     total_retail_revenue=sum(float(r['retail_revenue']) for r in rows); total_wholesale_revenue=sum(float(r['wholesale_revenue']) for r in rows); total_revenue=total_retail_revenue+total_wholesale_revenue
     channel_summary=f'''<div class="grid two" style="margin-top:12px"><section class="card"><h3>Retail Performance</h3><div>Units sold: <b>{total_retail_units:g}</b> ({(100*total_retail_units/total_units if total_units else 0):.1f}%)</div><div>Revenue: <b>{money(total_retail_revenue)}</b> ({(100*total_retail_revenue/total_revenue if total_revenue else 0):.1f}%)</div></section><section class="card"><h3>Wholesale Performance</h3><div>Units sold: <b>{total_wholesale_units:g}</b> ({(100*total_wholesale_units/total_units if total_units else 0):.1f}%)</div><div>Revenue: <b>{money(total_wholesale_revenue)}</b> ({(100*total_wholesale_revenue/total_revenue if total_revenue else 0):.1f}%)</div></section></div>'''
-    stock_headers=['Product Name','Category','Opening Stock','Purchased','Sold','Adjustments','Closing Stock','Retail Sold','Wholesale Sold','Retail Revenue','Wholesale Revenue','Retail Price','Wholesale Price','Avg Cost','Closing Value','Reorder','Status']
+    stock_headers=['Product Name','Category','Opening Stock','Purchased','Sold','Adjustments','Period Closing Stock','Current Stock Now','Current − Period Closing','Retail Sold','Wholesale Sold','Retail Revenue','Wholesale Revenue','Retail Price','Wholesale Price','Avg Cost','Current Stock Value at Cost','Current Potential Retail Value','Reorder Level','Status']
     stock_rows=[]
     for r in rows:
-        stock_row=[esc(r['name']),esc(r['category']),r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['retail_units'],r['wholesale_units'],money(r['retail_revenue']),money(r['wholesale_revenue']),money(r['retail_price']),money(r['wholesale_price']),money(r['avg_cost']),money(r['closing']*r['avg_cost']),r['reorder_level'],esc(r['status'])]
+        stock_row=[esc(r['name']),esc(r['category']),r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['stock'],r['ledger_variance'],r['retail_units'],r['wholesale_units'],money(r['retail_revenue']),money(r['wholesale_revenue']),money(r['retail_price']),money(r['wholesale_price']),money(r['avg_cost']),money(r['stock_value']),money(r['stock_retail_value']),r['reorder_level'],esc(r['status'])]
         if role=='ADMIN':
             if branch_id:
                 stock_row.append(f'''<input aria-label="Physical stock quantity for {esc(r['name'])}" type="number" name="bulk_stock_{int(r['product_id'])}" min="0" step="0.001" value="{float(r['stock']):g}" style="width:110px" required>''')
@@ -4103,16 +4108,42 @@ class Handler(BaseHTTPRequestHandler):
     def reports_post(self,u,form):
         return send_html(self,reports_page(u,form),200)
     def export_report(self,u,qs):
-        kind=qs.get('kind',['report'])[0]; fmt=qs.get('format',['xlsx'])[0]; require_perm_user(u,'PRINT_EXPORT'); start=qs.get('start',[''])[0]; end=qs.get('end',[''])[0]
-        if not start or not end: raise ValueError('Report period is missing.')
-        if kind=='stock':
-            require_perm_user(u,'VIEW_STOCK'); bid=int(qs.get('branch_id',['0'])[0] or 0) or None
-            if role_name(u) not in ('ADMIN','MANAGEMENT'): bid=int(u.get('branch_id') or 0)
-            rows=core.stock_report(start,end,bid); headers=['Product Name','Category','Opening Stock','Purchases Received','Units Sold','Adjustments','Closing Stock','Retail Units Sold','Wholesale Units Sold','Retail Revenue (KSh)','Wholesale Revenue (KSh)','Retail Price (KSh)','Wholesale Price (KSh)','Average Cost (KSh)','Closing Stock Value (KSh)','Reorder Level','Status']; data=[[r['name'],r['category'],r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['retail_units'],r['wholesale_units'],r['retail_revenue'],r['wholesale_revenue'],r['retail_price'],r['wholesale_price'],r['avg_cost'],r['closing']*r['avg_cost'],r['reorder_level'],r['status']] for r in rows]; data.append(['TOTAL','',sum(float(r['opening'] or 0) for r in rows),sum(float(r['purchased'] or 0) for r in rows),sum(float(r['sold'] or 0) for r in rows),sum(float(r['adjustments'] or 0) for r in rows),sum(float(r['closing'] or 0) for r in rows),sum(float(r['retail_units'] or 0) for r in rows),sum(float(r['wholesale_units'] or 0) for r in rows),sum(float(r['retail_revenue'] or 0) for r in rows),sum(float(r['wholesale_revenue'] or 0) for r in rows),'','','',sum(float(r['closing'] or 0)*float(r['avg_cost'] or 0) for r in rows),'','']); title=f"{core.get_setting('business_name',APP_NAME)} · STOCK MOVEMENT REPORT · {start} TO {end} · {('ALL BRANCHES' if bid is None else 'BRANCH '+str(bid))}"
+        kind=qs.get('kind',['report'])[0]; fmt=qs.get('format',['xlsx'])[0]
+        require_perm_user(u,'PRINT_EXPORT')
+        if kind=='price-list':
+            require_perm_user(u,'VIEW_STOCK')
+            bid=branch_scope_for(u,qs)
+            rows=product_price_list_rows(bid)
+            headers=['Product Name','Buying Price (KSh)','Retail Selling Price (KSh)','Wholesale Selling Price (KSh)']
+            data=[[r['name'],r['buying_price'],r['retail_price'],r['wholesale_price']] for r in rows]
+            title=f"{core.get_setting('business_name',APP_NAME)} · PRODUCT PRICE LIST · {('ALL BRANCHES' if bid is None else 'BRANCH '+str(bid))}"
         else:
-            require_perm_user(u,'VIEW_REPORTS'); rows=core.report_data(start,end); headers=['Receipt','Date/Time','Customer','Units','Total','Cash','M-Pesa','Attended By']; data=[[r['receipt_no'],r['sold_at'],r['customer'],r['units'],r['total'],r['cash'],r['mpesa'],r['attended_by']] for r in rows]; title=f"{core.get_setting('business_name',APP_NAME)} · {core.get_setting('business_branch_name','')} · SALES REPORT"
+            start=qs.get('start',[''])[0]; end=qs.get('end',[''])[0]
+            if not start or not end: raise ValueError('Report period is missing.')
+            bid=branch_scope_for(u,qs)
+            if kind=='stock':
+                require_perm_user(u,'VIEW_STOCK')
+                rows=core.stock_report(start,end,bid)
+                headers=['Product Name','Category','Opening Stock','Purchases Received','Units Sold','Adjustments','Period Closing Stock','Current Stock Now','Current minus Period Closing','Retail Units Sold','Wholesale Units Sold','Retail Revenue (KSh)','Wholesale Revenue (KSh)','Retail Price (KSh)','Wholesale Price (KSh)','Average Cost (KSh)','Current Stock Value at Cost (KSh)','Current Potential Retail Value (KSh)','Reorder Level','Status']
+                data=[[r['name'],r['category'],r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['stock'],r['ledger_variance'],r['retail_units'],r['wholesale_units'],r['retail_revenue'],r['wholesale_revenue'],r['retail_price'],r['wholesale_price'],r['avg_cost'],r['stock_value'],r['stock_retail_value'],r['reorder_level'],r['status']] for r in rows]
+                data.append(['TOTAL','',sum(float(r['opening'] or 0) for r in rows),sum(float(r['purchased'] or 0) for r in rows),sum(float(r['sold'] or 0) for r in rows),sum(float(r['adjustments'] or 0) for r in rows),sum(float(r['closing'] or 0) for r in rows),sum(float(r['stock'] or 0) for r in rows),sum(float(r['ledger_variance'] or 0) for r in rows),sum(float(r['retail_units'] or 0) for r in rows),sum(float(r['wholesale_units'] or 0) for r in rows),sum(float(r['retail_revenue'] or 0) for r in rows),sum(float(r['wholesale_revenue'] or 0) for r in rows),'','','',sum(float(r['stock_value'] or 0) for r in rows),sum(float(r['stock_retail_value'] or 0) for r in rows),'',''])
+                title=f"{core.get_setting('business_name',APP_NAME)} · STOCK MOVEMENT REPORT · {start} TO {end} · {('ALL BRANCHES' if bid is None else 'BRANCH '+str(bid))}"
+            elif kind=='product-sales':
+                require_perm_user(u,'VIEW_REPORTS')
+                rows=core.product_sales_report(start,end,bid)
+                headers=['Product','Quantity Sold','Revenue (KSh)','Cost of Goods Sold (KSh)','Gross Profit (KSh)','Transactions']
+                data=[[r['product'],r['units_sold'],r['revenue'],r['cogs'],r['gross_profit'],r['transactions']] for r in rows]
+                title=f"{core.get_setting('business_name',APP_NAME)} · PRODUCT SALES REPORT · {start} TO {end}"
+            else:
+                require_perm_user(u,'VIEW_REPORTS')
+                rows=core.report_data(start,end,bid)
+                headers=['Receipt','Date/Time','Customer','Sale Type','Units','Total (KSh)','Cash (KSh)','M-Pesa (KSh)','Credit Sales (KSh)','Attended By']
+                data=[[r['receipt_no'],r['sold_at'],r['customer'],r['sale_type'],r['units'],r['total'],r['cash'],r['mpesa'],r['total'] if r.get('customer_type')=='CREDIT' else 0,r['attended_by']] for r in rows]
+                title=f"{core.get_setting('business_name',APP_NAME)} · SALES REPORT · {start} TO {end}"
         if fmt=='pdf': return send_file(self,make_pdf(title,headers,data),'application/pdf',re.sub(r'[^A-Za-z0-9]+','_',title)+'.pdf')
         return send_file(self,build_xlsx(title,headers,data),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',re.sub(r'[^A-Za-z0-9]+','_',title)+'.xlsx')
+
+
     def export_ledger(self,u,qs):
         if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
         # Recreate ledger as rows for export.
