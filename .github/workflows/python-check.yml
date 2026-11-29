@@ -88,7 +88,7 @@ jobs:
           # Verify role profiles and that changing a user's role clears stale overrides.
           management_id=save_user(admin, {"username":"rolemanager","full_name":"Role Manager","password":"test-password","role":"MANAGEMENT","branch_id":""})
           sales_id=save_user(admin, {"username":"rolebranch","full_name":"Role Branch","password":"test-password","role":"SALES","branch_id":str(b2)})
-          core.update_permissions(admin, {"roles":{"MANAGEMENT":{"VIEW_STOCK":True,"VIEW_REPORTS":False,"MANAGE_SETTINGS":True},"SALES":{"CREATE_SALE":True,"MANAGE_USERS":True}},"users":{}})
+          core.update_permissions(admin, {"roles":{"MANAGEMENT":{"VIEW_STOCK":True,"VIEW_REPORTS":False,"MANAGE_SETTINGS":True},"SALES":{"CREATE_SALE":True,"MANAGE_USERS":True,"VIEW_STOCK":True}},"users":{}})
           mgmt={"id":management_id,"branch_id":None,"username":"rolemanager","full_name":"Role Manager","access_role":"MANAGEMENT","role":"SALES"}
           staff={"id":sales_id,"branch_id":b2,"username":"rolebranch","full_name":"Role Branch","access_role":"SALES","role":"SALES"}
           assert core.effective_permissions(mgmt)["VIEW_STOCK"] is True
