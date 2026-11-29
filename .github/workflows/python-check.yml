@@ -90,6 +90,25 @@ jobs:
           channel_rows = core.report_data(today+" 00:00:00",today+" 23:59:59",b2)
           assert abs(sum(float(x["total"]) for x in channel_rows)-170)<0.01
           assert abs(sum(float(x["cash"])+float(x["mpesa"])+(float(x["total"]) if x["customer_type"]=="CREDIT" else 0) for x in channel_rows)-170)<0.01
+          # Credit repayments are shown separately and must never be added to sales revenue twice.
+          c = core.db.c()
+          credit_row = c.execute("SELECT ca.id FROM credit_accounts ca JOIN sales s ON s.id=ca.sale_id WHERE s.branch_id=? AND s.customer_type='CREDIT' ORDER BY ca.id DESC LIMIT 1",(b2,)).fetchone()
+          assert credit_row, "Credit invoice fixture was not saved."
+          c.execute("INSERT INTO credit_payments(credit_id,payment_date,user_id,amount,payment_method,mpesa_code,reference) VALUES(?,?,?,?,?,?,?)",(credit_row["id"],ts,uid,7,"CASH",None,"CI MONTHLY PERFORMANCE RECOVERY"))
+          c.execute("UPDATE credit_accounts SET paid_amount=7,updated_at=? WHERE id=?",(ts,credit_row["id"]))
+          c.commit(); c.close()
+          month_start=core.now().strftime("%Y-%m")+"-01 00:00:00"
+          month_end=today+" 23:59:59"
+          perf=core.business_performance(month_start,month_end,b2)
+          assert abs(perf["revenue"]-170)<0.01, perf
+          assert abs(perf["credit_sales"]-20)<0.01, perf
+          assert abs(perf["credit_recoveries"]-7)<0.01, perf
+          assert abs(perf["cash_sales"]-150)<0.01 and abs(perf["mpesa_sales"])<0.01, perf
+          assert abs(perf["retail_sales"]-120)<0.01 and abs(perf["wholesale_sales"]-50)<0.01, perf
+          assert abs(perf["gross_profit"]-(perf["revenue"]-perf["cogs"]))<0.01, perf
+          assert abs(perf["net_profit"]-(perf["gross_profit"]-perf["expenses"]))<0.01, perf
+          assert abs(perf["percentage"]-(perf["net_profit"]/perf["revenue"]*100))<0.01, perf
+          assert abs(perf["unallocated_sales"])<0.01, perf
           # Company-wide values must sum each branch's own balances and prices, not average branch costs equally.
           c = core.db.c()
           c.execute("UPDATE branch_stock SET avg_cost=6,buy_price=6,sell_price=15,wholesale_price=14 WHERE branch_id=? AND product_id=?",(b1,p))
