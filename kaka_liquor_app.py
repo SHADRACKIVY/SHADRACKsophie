@@ -1671,7 +1671,7 @@ def product_price_list_rows(branch_id=None):
             COALESCE(bs.avg_cost,p.avg_cost,0) AS buying_price
             FROM products p
             LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?
-            ORDER BY p.active DESC,p.name COLLATE NOCASE''',(bid,bid)).fetchall()]
+            ORDER BY p.active DESC,p.name COLLATE NOCASE''',(bid,)).fetchall()]
     finally:
         c.close()
 
