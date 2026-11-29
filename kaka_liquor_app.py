@@ -1511,12 +1511,36 @@ def ai_page(u,message=''):
     return layout(u,'MONTEZ LIQUOR AI Assistant',content,'/ai','Business assistant for all enabled roles')
 
 
+def purchase_product_report_rows(start,end,branch_id=None):
+    c=core.db.c()
+    sql="""SELECT p.name AS product, SUM(pl.qty) AS units_purchased,
+                    SUM(pl.qty*pl.unit_cost) AS total_cost,
+                    CASE WHEN SUM(pl.qty)>0 THEN SUM(pl.qty*pl.unit_cost)/SUM(pl.qty) ELSE 0 END AS avg_unit_cost,
+                    COUNT(DISTINCT pu.id) AS transactions,
+                    GROUP_CONCAT(DISTINCT pu.supplier) AS suppliers
+             FROM purchases pu
+             JOIN purchase_lines pl ON pl.purchase_id=pu.id
+             JOIN products p ON p.id=pl.product_id
+             WHERE pu.purchased_at>=? AND pu.purchased_at<=?"""
+    args=[start,end]
+    if branch_id is not None:
+        sql+=" AND pu.branch_id=?"; args.append(int(branch_id))
+    sql+=" GROUP BY p.id,p.name ORDER BY total_cost DESC,p.name COLLATE NOCASE"
+    rows=[dict(x) for x in c.execute(sql,args).fetchall()]
+    c.close()
+    return rows
+
+
 def purchase_page(u, message='', query=None):
-    require_perm_user(u,'CREATE_PURCHASE'); branch_id=branch_scope_for(u,query); ps=core.products(branch_id); opts=''.join(f'<option value="{p["id"]}" data-sku="{esc(p.get("sku",""))}">{esc(p["name"])} · Stock {p["stock_qty"]}</option>' for p in ps) or '<option value="">No products registered</option>'
+    require_perm_user(u,'CREATE_PURCHASE'); branch_id=branch_scope_for(u,query); fd,ft,td,tt,preset=period_from_query(query or {}); report_start=f'{fd} {ft}:00'; report_end=f'{td} {tt}:59'; ps=core.products(branch_id); opts=''.join(f'<option value="{p["id"]}" data-sku="{esc(p.get("sku",""))}">{esc(p["name"])} · Stock {p["stock_qty"]}</option>' for p in ps) or '<option value="">No products registered</option>'
     c=core.db.c(); suppliers=[dict(x) for x in c.execute('SELECT id,name,phone FROM suppliers WHERE active=1 ORDER BY name COLLATE NOCASE').fetchall()]; branches=[dict(b) for b in c.execute('SELECT id,name FROM branches WHERE active=1 ORDER BY name').fetchall()]; purchase_sql='SELECT pu.id purchase_id,pu.purchase_no,pu.purchased_at,pu.supplier,pu.total,pu.payment_method,pu.reference,pu.branch_id,u.full_name,p.name product,pl.product_id,pl.qty,pl.unit_cost FROM purchases pu JOIN purchase_lines pl ON pl.purchase_id=pu.id JOIN products p ON p.id=pl.product_id JOIN users u ON u.id=pu.user_id'
     if branch_id is not None: rows=c.execute(purchase_sql+' WHERE pu.branch_id=? ORDER BY pu.id DESC LIMIT 100',(int(branch_id),)).fetchall()
     else: rows=c.execute(purchase_sql+' ORDER BY pu.id DESC LIMIT 100').fetchall()
     c.close()
+    product_purchase_rows=[]
+    try:
+        if report_start<=report_end: product_purchase_rows=purchase_product_report_rows(report_start,report_end,branch_id)
+    except Exception as e: message=message or str(e)
     notice=f'<div class="flash error">{esc(message)}</div>' if message else ''
     supplier_options=''.join(f'<option value="{esc(x["name"])}">' for x in suppliers)
     supplier_admin_card=''
@@ -1538,12 +1562,15 @@ def purchase_page(u, message='', query=None):
         purchases_table=html_table(['Date & Time','Purchase','Supplier','Product','Qty','Unit Cost','Total','Payment','By','Admin Actions'],purchase_rows)
     else:
         purchases_table=html_table(['Date & Time','Purchase','Supplier','Product','Qty','Unit Cost','Total','Payment','By'],[[esc(r['purchased_at']),esc(r['purchase_no']),esc(r['supplier']),esc(r['product']),r['qty'],money(r['unit_cost']),money(r['total']),esc(r['payment_method']),esc(r['full_name'])] for r in rows])
+    purchase_product_table=html_table(['Product','Quantity Purchased','Total Purchase Cost','Average Unit Cost','Suppliers','Purchase Transactions'],[[esc(r['product']),f"{float(r['units_purchased'] or 0):g}",money(r['total_cost']),money(r['avg_unit_cost']),esc(r['suppliers'] or ''),r['transactions']] for r in product_purchase_rows],'No product purchases for selected period.')
+    purchase_units=sum(float(r['units_purchased'] or 0) for r in product_purchase_rows); purchase_spend=sum(float(r['total_cost'] or 0) for r in product_purchase_rows)
+    product_purchase_exp=f'/report/export?kind=purchase-products&start={quote(report_start)}&end={quote(report_end)}&branch_id={branch_id or ""}&format={{fmt}}'
     content=f'''{purchase_selector}{notice}{supplier_admin_card}<section class="card"><div class="section-head"><h2>New Purchase / Stock In</h2><span class="pill">RECORDED BY {esc(u['full_name'])}</span></div><form method="post" action="/purchases">{csrf_input(CURRENT_HANDLER)}<input type="hidden" id="purchase_line_count" name="purchase_line_count" value="1"><div class="form-grid">{purchase_branch_field}<div><label>Supplier *</label><input name="supplier" list="registered_suppliers" autocomplete="off" required placeholder="Choose or type supplier"><datalist id="registered_suppliers">{supplier_options}</datalist></div><div><label>Payment *</label><select name="payment_method"><option>Cash</option><option>M-Pesa</option><option>Credit</option></select></div><div><label>Reference / M-Pesa Code</label><input name="reference"></div></div><div class="section-head" style="margin-top:14px"><h3>Purchase items</h3><button type="button" class="btn" onclick="addPurchaseLine()">+ ADD LINE</button></div><div id="purchase_lines"><div class="form-grid purchase-line" style="border:1px solid var(--line);padding:10px;border-radius:10px;margin-bottom:8px"><div><label>Product *</label><select name="product_id_1" id="purchase_product_id_1" class="purchase-product" required>{opts}</select><div class="scan-inline" style="margin-top:7px"><div><input id="purchase_sku_scan_1" placeholder="Scan/type SKU"></div><button type="button" class="btn scan-btn" onclick="openScanner('purchase_sku_scan_1')">SCAN</button></div><button type="button" class="btn" style="margin-top:7px" onclick="lookupGenericSku('purchase_sku_scan_1','purchase_product_id_1')">LOOK UP SKU</button></div><div><label>Quantity *</label><input type="number" min="1" step="1" name="qty_1" required></div><div><label>Unit Cost *</label><input type="number" min="0" step="0.01" name="unit_cost_1" required></div><div><label>Line Total</label><input class="purchase-line-total" readonly value="0.00"></div><div style="display:flex;align-items:end"><button type="button" class="btn danger" onclick="removePurchaseLine(this)">REMOVE LINE</button></div></div></div><div class="section-head"><strong>Total: KES <span id="purchase_grand_total">0.00</span></strong></div><div class="actions" style="margin-top:14px"><button class="btn gold" type="submit">SAVE PURCHASE</button><button class="btn" type="reset">CLEAR</button></div><script>
 function purchaseRecalc(){{var total=0;document.querySelectorAll('#purchase_lines .purchase-line').forEach(function(r){{var q=parseFloat(r.querySelector('[name^="qty_"]').value||0)||0,c=parseFloat(r.querySelector('[name^="unit_cost_"]').value||0)||0,t=q*c;total+=t;r.querySelector('.purchase-line-total').value=t.toFixed(2)}});document.getElementById('purchase_grand_total').textContent=total.toFixed(2)}}
 function removePurchaseLine(button){{var box=document.getElementById('purchase_lines');if(box.querySelectorAll('.purchase-line').length<=1){{alert('At least one purchase line is required.');return}}button.closest('.purchase-line').remove();purchaseRecalc()}}
 function addPurchaseLine(){{var box=document.getElementById('purchase_lines'),first=box.querySelector('.purchase-line'),n=Number(document.getElementById('purchase_line_count').value||1)+1,row=first.cloneNode(true);document.getElementById('purchase_line_count').value=n;row.querySelectorAll('[name],[id]').forEach(function(e){{if(e.name)e.name=e.name.replace(/_\\d+$/,'_'+n);if(e.id)e.id=e.id.replace(/_\\d+$/,'_'+n)}});row.querySelectorAll('input').forEach(function(e){{if(e.name.indexOf('qty_')===0)e.value='1';else if(e.name.indexOf('unit_cost_')===0||e.classList.contains('purchase-line-total')||e.id.indexOf('purchase_sku_scan_')===0)e.value='';else if(e.classList.contains('product-search-input')){{e.value='';e.setCustomValidity('Select a product.')}}}});row.querySelector('select').value='';box.appendChild(row);purchaseRecalc()}}
 document.addEventListener('input',function(e){{if(e.target.closest&&e.target.closest('#purchase_lines'))purchaseRecalc()}});
-</script></form></section></section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Recent Purchases</h2></div>{purchases_table}</section>'''
+</script></form></section></section><section class="card report-print" style="margin-top:14px"><div class="section-head"><div><h2>Product Purchases & Cost Breakdown</h2><div class="muted">{purchase_units:g} units received · {money(purchase_spend)} total purchase cost</div></div><span class="pill">{esc(preset)}</span></div>{range_toolbar('/purchases',fd,ft,td,tt,branch_id)}<div class="actions" style="margin:10px 0"><button type="button" class="btn" onclick="window.print()">PRINT PURCHASE REPORT</button><a class="btn" href="{product_purchase_exp.format(fmt='pdf')}">DOWNLOAD PDF</a><a class="btn" href="{product_purchase_exp.format(fmt='xlsx')}">DOWNLOAD EXCEL</a></div>{purchase_product_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Recent Purchases</h2></div>{purchases_table}</section>'''
     return layout(u,'Purchases / Stock In',content,'/purchases','Stock acquisition and supplier control')
 
 
@@ -2167,6 +2194,11 @@ def export_report_v2(handler, u, qs):
         headers=['Product','Quantity Sold','Revenue','Cost of Goods Sold','Gross Profit','Transactions']
         data=[[r['product'],r['units_sold'],r['revenue'],r['cogs'],r['gross_profit'],r['transactions']] for r in rows]
         title=f"{core.get_setting('business_name',APP_NAME)} · PRODUCT SALES & REVENUE REPORT"
+    elif kind=='purchase-products':
+        require_perm_user(u,'VIEW_REPORTS'); bid=branch_scope_for(u,qs); rows=purchase_product_report_rows(start,end,bid)
+        headers=['Product','Quantity Purchased','Total Purchase Cost','Average Unit Cost','Suppliers','Purchase Transactions']
+        data=[[r['product'],r['units_purchased'],r['total_cost'],r['avg_unit_cost'],r['suppliers'] or '',r['transactions']] for r in rows]
+        title='MONTEZ LIQUOR PRODUCT PURCHASES & COST REPORT'
     elif kind=='stock':
         require_perm_user(u,'VIEW_STOCK'); bid=branch_scope_for(u,qs)
         rows=core.stock_report(start,end,bid)
