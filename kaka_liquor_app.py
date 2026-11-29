@@ -2161,6 +2161,12 @@ def export_report_v2(handler, u, qs):
         headers=['Receipt','Date/Time','Customer','Units','Total','Cash','M-Pesa','Attended By']
         data=[[r['receipt_no'],r['sold_at'],r['customer'],r['units'],r['total'],r['cash'],r['mpesa'],r['attended_by']] for r in rows]
         title=f"{core.get_setting('business_name',APP_NAME)} · {core.get_setting('business_branch_name','')} · SALES REPORT"
+    elif kind=='product-sales':
+        require_perm_user(u,'VIEW_REPORTS'); bid=branch_scope_for(u,qs)
+        rows=core.product_sales_report(start,end,bid)
+        headers=['Product','Quantity Sold','Revenue','Cost of Goods Sold','Gross Profit','Transactions']
+        data=[[r['product'],r['units_sold'],r['revenue'],r['cogs'],r['gross_profit'],r['transactions']] for r in rows]
+        title=f"{core.get_setting('business_name',APP_NAME)} · PRODUCT SALES & REVENUE REPORT"
     elif kind=='stock':
         require_perm_user(u,'VIEW_STOCK'); bid=branch_scope_for(u,qs)
         rows=core.stock_report(start,end,bid)
