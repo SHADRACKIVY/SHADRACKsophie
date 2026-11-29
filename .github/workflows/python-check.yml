@@ -22,7 +22,7 @@ jobs:
           import os, shutil
           shutil.rmtree(os.environ['KAKA_DATA_DIR'], ignore_errors=True)
           import kaka_core as core
-          from kaka_liquor_app import save_purchase, stock_transfer_action, stock_count_adjustment, branch_scope_for, save_user, admin_edit_user
+          from kaka_liquor_app import save_purchase, stock_transfer_action, stock_count_adjustment, branch_scope_for, save_user, admin_edit_user, product_price_list_rows
           c = core.db.c()
           ts = core.now_str()
           b1 = c.execute("INSERT INTO branches(name,code,created_at,updated_at) VALUES(?,?,?,?)", ("Test Branch A","TSTA",ts,ts)).lastrowid
@@ -72,6 +72,36 @@ jobs:
           dash = core.dashboard(b2)
           assert abs(float(dash["today_cogs"])-50)<0.01, dash
           assert abs(float(dash["today_gross_profit"])-50)<0.01, dash
+          # Retail, wholesale and credit sales must reconcile on the dashboard.
+          c = core.db.c()
+          credit_customer = c.execute("INSERT INTO customers(customer_no,full_name,phone,id_no,address,created_at,updated_at,branch_id) VALUES(?,?,?,?,?,?,?,?)", ("CUS-CI-CREDIT","CI Credit Customer","0700000001","CI-CREDIT-ID","",ts,ts,b2)).lastrowid
+          c.commit(); c.close()
+          core.create_sale(user, {"cart":[{"product_id":p,"qty":5}],"payments":[{"amount":50,"payment_method":"CASH","mpesa_code":""}],"customer":{},"sale_type":"WHOLESALE"})
+          due = (core.now().date() + __import__("datetime").timedelta(days=7)).isoformat()
+          core.create_sale(user, {"cart":[{"product_id":p,"qty":2}],"payments":[],"customer":{"id":credit_customer},"credit":{"due_date":due,"collateral":"CI test collateral","collateral_value":0},"sale_type":"RETAIL"})
+          dash = core.dashboard(b2)
+          assert abs(float(dash["today_sales"])-170)<0.01, dash
+          assert abs(float(dash["cash"])-150)<0.01, dash
+          assert abs(float(dash["credit_sales"])-20)<0.01, dash
+          assert abs(float(dash["retail_sales"])-120)<0.01, dash
+          assert abs(float(dash["wholesale_sales"])-50)<0.01, dash
+          assert abs(float(dash["retail_units"])-12)<0.01, dash
+          assert abs(float(dash["wholesale_units"])-5)<0.01, dash
+          channel_rows = core.report_data(today+" 00:00:00",today+" 23:59:59",b2)
+          assert abs(sum(float(x["total"]) for x in channel_rows)-170)<0.01
+          assert abs(sum(float(x["cash"])+float(x["mpesa"])+(float(x["total"]) if x["customer_type"]=="CREDIT" else 0) for x in channel_rows)-170)<0.01
+          # Company-wide values must sum each branch's own balances and prices, not average branch costs equally.
+          c = core.db.c()
+          c.execute("UPDATE branch_stock SET avg_cost=6,buy_price=6,sell_price=15,wholesale_price=14 WHERE branch_id=? AND product_id=?",(b1,p))
+          c.commit(); c.close()
+          all_dash = core.dashboard()
+          all_rows = core.stock_report("1900-01-01 00:00:00","2999-12-31 23:59:59",None)
+          product_row = next(row for row in all_rows if row["sku"]=="TEST-001")
+          price_row = next(row for row in product_price_list_rows(None) if row["name"]=="Test Product")
+          expected_cost = 100*6 + 68*float(product_row["avg_cost"] if product_row["stock"]==168 else 5.133333333333333)
+          assert abs(float(product_row["stock_value"])-float(all_dash["stock_value"]))<0.01, (product_row,all_dash)
+          assert abs(float(product_row["stock_retail_value"])-float(all_dash["stock_retail_value"]))<0.01, (product_row,all_dash)
+          assert abs(float(price_row["retail_price"])*168-float(all_dash["stock_retail_value"]))<0.01, price_row
           c = core.db.c()
           admin_id = c.execute("INSERT INTO users(username,full_name,password_hash,role,access_role,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", ("testadmin","Test Admin",core.sha("test-password"),"ADMIN","ADMIN",1,ts,ts)).lastrowid
           c.commit()
