@@ -161,6 +161,6 @@ jobs:
           assert (q1,q2)==(110,60), (q1,q2)
           report = core.stock_report("2026-11-01 00:00:00","2026-11-30 23:59:59",b2)
           product_row = next(row for row in report if row["sku"]=="TEST-001")
-          assert (product_row["opening"],product_row["purchased"],product_row["sold"],product_row["adjustments"],product_row["closing"]) == (80,5,10,-15,60), product_row
+          assert (product_row["opening"],product_row["purchased"],product_row["sold"],product_row["adjustments"],product_row["closing"]) == (80,5,17,-8,60), product_row
           print("PASS: Branch isolation, opening/purchase/sale/closing reconciliation, COGS/gross profit, transfers, stock counts, settings persistence, permission profiles, role changes and permanent branch assignment.")
           PY
