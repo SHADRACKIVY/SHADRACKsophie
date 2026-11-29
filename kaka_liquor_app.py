@@ -1668,9 +1668,7 @@ def product_price_list_rows(branch_id=None):
         return [dict(r) for r in c.execute('''SELECT p.id,p.name,p.active,
             COALESCE(bs.sell_price,p.sell_price) AS retail_price,
             COALESCE(bs.wholesale_price,p.wholesale_price,p.sell_price) AS wholesale_price,
-            CASE WHEN ?>0 THEN COALESCE(bs.buy_price,bs.avg_cost,p.avg_cost,0)
-                 ELSE COALESCE((SELECT AVG(NULLIF(bs_all.buy_price,0)) FROM branch_stock bs_all WHERE bs_all.product_id=p.id),p.avg_cost,0)
-            END AS buying_price
+            COALESCE(bs.avg_cost,p.avg_cost,0) AS buying_price
             FROM products p
             LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?
             ORDER BY p.active DESC,p.name COLLATE NOCASE''',(bid,bid)).fetchall()]
