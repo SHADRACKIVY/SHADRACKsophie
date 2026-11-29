@@ -563,6 +563,7 @@ def validate_payments(c, payments, total):
 def create_sale(u, data):
     cart=data.get('cart') or []; payments=data.get('payments') or []; customer=data.get('customer') or {}; credit=data.get('credit') or None; sale_type=str(data.get('sale_type','RETAIL') or 'RETAIL').upper()
     if sale_type not in ('RETAIL','WHOLESALE'): raise ValueError('Sale type must be Retail or Wholesale.')
+    if credit and str(get_setting('allow_credit_sales','YES')).upper()!='YES': raise ValueError('Credit sales are disabled in Administrator Settings.')
     if not cart: raise ValueError('Cart is empty.')
     c=db.c()
     try:
@@ -781,7 +782,7 @@ def stock_report(start,end,branch_id=None):
         opening=float(opening_net or 0); closing=opening+float(pur or 0)-float(sold or 0)+float(adjustments or 0)
         current_qty=float(p['branch_stock_qty'] or 0)
         unit_cost=float(p['branch_cost'] or 0)
-        out.append({'sku':p['sku'],'name':p['name'],'category':p['category'],'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':float(adjustments or 0),'closing':closing,'sell_price':p['branch_sell_price'],'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],'avg_cost':unit_cost,'stock_value':current_qty*unit_cost,'retail_units':float(split['retail_units'] or 0),'wholesale_units':float(split['wholesale_units'] or 0),'retail_revenue':float(split['retail_revenue'] or 0),'wholesale_revenue':float(split['wholesale_revenue'] or 0),'reorder_level':p['branch_reorder_level'],'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
+        out.append({'product_id':int(p['id']),'sku':p['sku'],'name':p['name'],'category':p['category'],'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':float(adjustments or 0),'closing':closing,'sell_price':p['branch_sell_price'],'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],'avg_cost':unit_cost,'stock_value':current_qty*unit_cost,'retail_units':float(split['retail_units'] or 0),'wholesale_units':float(split['wholesale_units'] or 0),'retail_revenue':float(split['retail_revenue'] or 0),'wholesale_revenue':float(split['wholesale_revenue'] or 0),'reorder_level':p['branch_reorder_level'],'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
     for r in out:
         unit_total=r['retail_units']+r['wholesale_units']; rev_total=r['retail_revenue']+r['wholesale_revenue']
         r['retail_units_pct']=100*r['retail_units']/unit_total if unit_total else 0

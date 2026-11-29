@@ -1634,7 +1634,19 @@ def stock_report_page(u, form=None, query=None):
     total_retail_units=sum(float(r['retail_units']) for r in rows); total_wholesale_units=sum(float(r['wholesale_units']) for r in rows); total_units=total_retail_units+total_wholesale_units
     total_retail_revenue=sum(float(r['retail_revenue']) for r in rows); total_wholesale_revenue=sum(float(r['wholesale_revenue']) for r in rows); total_revenue=total_retail_revenue+total_wholesale_revenue
     channel_summary=f'''<div class="grid two" style="margin-top:12px"><section class="card"><h3>Retail Performance</h3><div>Units sold: <b>{total_retail_units:g}</b> ({(100*total_retail_units/total_units if total_units else 0):.1f}%)</div><div>Revenue: <b>{money(total_retail_revenue)}</b> ({(100*total_retail_revenue/total_revenue if total_revenue else 0):.1f}%)</div></section><section class="card"><h3>Wholesale Performance</h3><div>Units sold: <b>{total_wholesale_units:g}</b> ({(100*total_wholesale_units/total_units if total_units else 0):.1f}%)</div><div>Revenue: <b>{money(total_wholesale_revenue)}</b> ({(100*total_wholesale_revenue/total_revenue if total_revenue else 0):.1f}%)</div></section></div>'''
-    table=html_table(['Product Name','Category','Opening Stock','Purchased','Sold','Adjustments','Closing Stock','Retail Sold','Wholesale Sold','Retail Revenue','Wholesale Revenue','Retail Price','Wholesale Price','Avg Cost','Closing Value','Reorder','Status'],[[esc(r['name']),esc(r['category']),r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['retail_units'],r['wholesale_units'],money(r['retail_revenue']),money(r['wholesale_revenue']),money(r['retail_price']),money(r['wholesale_price']),money(r['avg_cost']),money(r['closing']*r['avg_cost']),r['reorder_level'],esc(r['status'])] for r in rows])
+    stock_headers=['Product Name','Category','Opening Stock','Purchased','Sold','Adjustments','Closing Stock','Retail Sold','Wholesale Sold','Retail Revenue','Wholesale Revenue','Retail Price','Wholesale Price','Avg Cost','Closing Value','Reorder','Status']
+    if role=='ADMIN': stock_headers.append('Admin Action')
+    stock_rows=[]
+    for r in rows:
+        stock_row=[esc(r['name']),esc(r['category']),r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['retail_units'],r['wholesale_units'],money(r['retail_revenue']),money(r['wholesale_revenue']),money(r['retail_price']),money(r['wholesale_price']),money(r['avg_cost']),money(r['closing']*r['avg_cost']),r['reorder_level'],esc(r['status'])]
+        if role=='ADMIN':
+            if branch_id:
+                edit_form=f'''<details><summary class="btn gold">EDIT STOCK</summary><form method="post" action="/products" class="card" style="min-width:230px;margin-top:8px"><input type="hidden" name="action" value="stock">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="product_id" value="{int(r['product_id'])}"><input type="hidden" name="branch_id" value="{int(branch_id)}"><label>Product</label><input value="{esc(r['name'])}" readonly><label>Current system stock</label><input value="{float(r['stock']):g}" readonly><label>Correct physical stock quantity</label><input type="number" name="new_stock" min="0" step="0.001" value="{float(r['stock']):g}" required><label>Reason for correction *</label><textarea name="reason" required minlength="5" placeholder="e.g. Physical stock count correction"></textarea><button class="btn gold" type="submit">SAVE STOCK CORRECTION</button></form></details>'''
+            else:
+                edit_form='<span class="muted">Select one branch above to edit its stock.</span>'
+            stock_row.append(edit_form)
+        stock_rows.append(stock_row)
+    table=html_table(stock_headers,stock_rows)
     table=table.replace('<table','<table id="stock_report_table"',1)
     branch_opts='<option value="">ALL BRANCHES / COMPANY TOTAL</option>' if role in ('ADMIN','MANAGEMENT') else ''
     branch_opts+=''.join(f'<option value="{b["id"]}" {"selected" if branch_id==int(b["id"]) else ""}>{esc(b["name"])}</option>' for b in branches)
