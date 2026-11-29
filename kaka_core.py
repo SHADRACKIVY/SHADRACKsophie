@@ -743,6 +743,17 @@ def live_monitoring(branch_id=None):
     recent_expenses=[dict(r) for r in c.execute("SELECT expense_no,expense_date,amount,category,COALESCE(u.full_name,'') user_name FROM expenses e JOIN users u ON u.id=e.user_id"+(" WHERE e.branch_id=?" if branch_id is not None else "")+" ORDER BY e.id DESC LIMIT 8",(int(branch_id),) if branch_id is not None else ())]
     c.close(); return {'timestamp':now_str(),'active_users':active_users,'today_sales':k['sales'],'transactions':k['transactions'],'today_purchases':p['purchases'],'purchase_count':p['n'],'today_expenses':e['expenses'],'expense_count':e['n'],'mpesa':mp,'low_stock':low,'recent_sales':recent_sales,'recent_purchases':recent_purchases,'recent_expenses':recent_expenses}
 
+
+def product_sales_report(start,end,branch_id=None):
+    """Aggregate sold quantity and line revenue by product for the selected period."""
+    c=db.c()
+    try:
+        scope=' AND s.branch_id=?' if branch_id is not None else ''
+        args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
+        rows=c.execute("""SELECT p.id product_id,p.name product,COALESCE(SUM(sl.qty),0) units_sold,COALESCE(SUM(sl.qty*sl.unit_price),0) revenue,COALESCE(SUM(sl.qty*sl.unit_cost),0) cogs,COALESCE(SUM(sl.qty*sl.unit_price)-SUM(sl.qty*sl.unit_cost),0) gross_profit,COUNT(DISTINCT s.id) transactions FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id JOIN products p ON p.id=sl.product_id WHERE s.sold_at BETWEEN ? AND ?"""+scope+" GROUP BY p.id,p.name HAVING SUM(sl.qty)<>0 ORDER BY revenue DESC,p.name COLLATE NOCASE",args).fetchall()
+        return [dict(r) for r in rows]
+    finally: c.close()
+
 def report_data(start,end,branch_id=None):
     c=db.c(); scope=' AND s.branch_id=?' if branch_id is not None else ''
     args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
