@@ -48,10 +48,20 @@ jobs:
           q1 = c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",(b1,p)).fetchone()["qty"]
           q2 = c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",(b2,p)).fetchone()["qty"]
           assert (q1,q2)==(100,75), (q1,q2)
-          c.close()
-          report = core.stock_report("1900-01-01 00:00:00","2999-12-31 23:59:59",b2)
+          # Put the test movements on distinct historical dates to verify date-scoped balances.
+          c.execute("UPDATE stock_movements SET movement_time=CASE movement_type WHEN 'OPENING_STOCK' THEN '2026-10-31 23:59:00' WHEN 'PURCHASE' THEN '2026-11-05 10:00:00' WHEN 'SALE' THEN '2026-11-10 12:00:00' ELSE movement_time END WHERE product_id=? AND branch_id=?",(p,b2))
+          c.execute("UPDATE purchases SET purchased_at='2026-11-05 10:00:00' WHERE branch_id=?",(b2,))
+          c.execute("UPDATE sales SET sold_at='2026-11-10 12:00:00' WHERE branch_id=?",(b2,))
+          c.commit(); c.close()
+          report = core.stock_report("2026-11-01 00:00:00","2026-11-30 23:59:59",b2)
           product_row = next(row for row in report if row["sku"]=="TEST-001")
           assert (product_row["opening"],product_row["purchased"],product_row["sold"],product_row["closing"]) == (80,5,10,75), product_row
+          purchase_day = core.stock_report("2026-11-05 00:00:00","2026-11-05 23:59:59",b2)
+          purchase_row = next(row for row in purchase_day if row["sku"]=="TEST-001")
+          assert (purchase_row["opening"],purchase_row["purchased"],purchase_row["sold"],purchase_row["closing"]) == (80,5,0,85), purchase_row
+          sale_day = core.stock_report("2026-11-10 00:00:00","2026-11-10 23:59:59",b2)
+          sale_row = next(row for row in sale_day if row["sku"]=="TEST-001")
+          assert (sale_row["opening"],sale_row["purchased"],sale_row["sold"],sale_row["closing"]) == (85,0,10,75), sale_row
           today = core.now().strftime("%Y-%m-%d")
           dash = core.dashboard(b2)
           assert abs(float(dash["today_cogs"])-50)<0.01, dash
