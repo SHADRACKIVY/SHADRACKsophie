@@ -672,6 +672,44 @@ def admin_bulk_update_product_costs_prices(u, form):
         c.rollback(); raise
     finally: c.close()
 
+def admin_bulk_set_stock(u, form):
+    """Save edited quantities for one branch atomically, auditing every changed product."""
+    if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
+    branch_id=int(form.get('branch_id','0') or 0)
+    reason=str(form.get('bulk_stock_reason','')).strip()
+    if len(reason)<5: raise ValueError('Enter one reason of at least 5 characters for this stock count.')
+    c=core.db.c(); changed=0
+    try:
+        c.execute('BEGIN IMMEDIATE')
+        if not branch_id or not c.execute('SELECT 1 FROM branches WHERE id=? AND active=1',(branch_id,)).fetchone():
+            raise ValueError('Select an active branch before editing stock.')
+        products=c.execute('''SELECT p.id,p.name,p.product_no,bs.qty,bs.avg_cost
+                              FROM products p JOIN branch_stock bs ON bs.product_id=p.id
+                              WHERE bs.branch_id=? AND p.active=1 ORDER BY p.name''',(branch_id,)).fetchall()
+        ts=now()
+        for p in products:
+            field=f'bulk_stock_{int(p["id"])}'
+            if field not in form: continue
+            try: after=float(str(form.get(field,'')).strip())
+            except (TypeError,ValueError): raise ValueError(f'Enter a valid physical quantity for {p["name"]}.')
+            if not (after>=0 and after<1e15): raise ValueError(f'Enter a valid non-negative quantity for {p["name"]}.')
+            before=float(p['qty'] or 0)
+            if abs(after-before)<=1e-9: continue
+            delta=after-before
+            c.execute('UPDATE branch_stock SET qty=?,updated_at=? WHERE branch_id=? AND product_id=?',(after,ts,branch_id,int(p['id'])))
+            c.execute('''INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id)
+                         VALUES(?,?,?,?,?,?,?,?,?,?)''',(ts,u['id'],int(p['id']),'ADMIN_ADJUSTMENT',delta,before,after,float(p['avg_cost'] or 0),reason,branch_id))
+            core.db.audit(c,u,'UPDATE','STOCK',int(p['id']),f'{p["product_no"]} branch={branch_id} {before:g} -> {after:g}; {reason}')
+            changed+=1
+        if changed==0: raise ValueError('No stock quantities were changed. Enter the physical counts and try again.')
+        c.commit()
+        return changed
+    except Exception:
+        c.rollback(); raise
+    finally:
+        c.close()
+
+
 def admin_set_stock(u, form):
     if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
     pid=int(form.get('product_id','0') or 0); new_qty=float(form.get('new_stock','-1') or -1); reason=form.get('reason','').strip()
@@ -1635,19 +1673,20 @@ def stock_report_page(u, form=None, query=None):
     total_retail_revenue=sum(float(r['retail_revenue']) for r in rows); total_wholesale_revenue=sum(float(r['wholesale_revenue']) for r in rows); total_revenue=total_retail_revenue+total_wholesale_revenue
     channel_summary=f'''<div class="grid two" style="margin-top:12px"><section class="card"><h3>Retail Performance</h3><div>Units sold: <b>{total_retail_units:g}</b> ({(100*total_retail_units/total_units if total_units else 0):.1f}%)</div><div>Revenue: <b>{money(total_retail_revenue)}</b> ({(100*total_retail_revenue/total_revenue if total_revenue else 0):.1f}%)</div></section><section class="card"><h3>Wholesale Performance</h3><div>Units sold: <b>{total_wholesale_units:g}</b> ({(100*total_wholesale_units/total_units if total_units else 0):.1f}%)</div><div>Revenue: <b>{money(total_wholesale_revenue)}</b> ({(100*total_wholesale_revenue/total_revenue if total_revenue else 0):.1f}%)</div></section></div>'''
     stock_headers=['Product Name','Category','Opening Stock','Purchased','Sold','Adjustments','Closing Stock','Retail Sold','Wholesale Sold','Retail Revenue','Wholesale Revenue','Retail Price','Wholesale Price','Avg Cost','Closing Value','Reorder','Status']
-    if role=='ADMIN': stock_headers.append('Admin Action')
     stock_rows=[]
     for r in rows:
         stock_row=[esc(r['name']),esc(r['category']),r['opening'],r['purchased'],r['sold'],r['adjustments'],r['closing'],r['retail_units'],r['wholesale_units'],money(r['retail_revenue']),money(r['wholesale_revenue']),money(r['retail_price']),money(r['wholesale_price']),money(r['avg_cost']),money(r['closing']*r['avg_cost']),r['reorder_level'],esc(r['status'])]
         if role=='ADMIN':
             if branch_id:
-                edit_form=f'''<details><summary class="btn gold">EDIT STOCK</summary><form method="post" action="/products" class="card" style="min-width:230px;margin-top:8px"><input type="hidden" name="action" value="stock">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="product_id" value="{int(r['product_id'])}"><input type="hidden" name="branch_id" value="{int(branch_id)}"><label>Product</label><input value="{esc(r['name'])}" readonly><label>Current system stock</label><input value="{float(r['stock']):g}" readonly><label>Correct physical stock quantity</label><input type="number" name="new_stock" min="0" step="0.001" value="{float(r['stock']):g}" required><label>Reason for correction *</label><textarea name="reason" required minlength="5" placeholder="e.g. Physical stock count correction"></textarea><button class="btn gold" type="submit">SAVE STOCK CORRECTION</button></form></details>'''
+                stock_row.append(f'''<input aria-label="Physical stock quantity for {esc(r['name'])}" type="number" name="bulk_stock_{int(r['product_id'])}" min="0" step="0.001" value="{float(r['stock']):g}" style="width:110px" required>''')
             else:
-                edit_form='<span class="muted">Select one branch above to edit its stock.</span>'
-            stock_row.append(edit_form)
+                stock_row.append('<span class="muted">Select one branch above to edit stock.</span>')
         stock_rows.append(stock_row)
+    if role=='ADMIN': stock_headers.append('Physical Count (Edit)')
     table=html_table(stock_headers,stock_rows)
     table=table.replace('<table','<table id="stock_report_table"',1)
+    if role=='ADMIN' and branch_id:
+        table=f'''<form method="post" action="/products" id="bulk_stock_edit_form" class="card" style="margin-top:12px"><input type="hidden" name="action" value="stock_bulk">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="branch_id" value="{int(branch_id)}"><div class="notice">Edit as many product quantities as needed in this branch, then save all changes together. Unchanged quantities will be left alone.</div>{table}<div style="margin-top:12px"><label for="bulk_stock_reason">Reason for this stock count / correction *</label><textarea id="bulk_stock_reason" name="bulk_stock_reason" required minlength="5" placeholder="e.g. Physical stock count completed on 29 November"></textarea></div><div class="actions" style="margin-top:12px"><button class="btn gold" type="submit">SAVE ALL STOCK EDITS</button></div></form>'''
     branch_opts='<option value="">ALL BRANCHES / COMPANY TOTAL</option>' if role in ('ADMIN','MANAGEMENT') else ''
     branch_opts+=''.join(f'<option value="{b["id"]}" {"selected" if branch_id==int(b["id"]) else ""}>{esc(b["name"])}</option>' for b in branches)
     selector=f'''<form method="get" action="/stock-report" class="inline-actions"><label for="branch_id">Select Branch</label><select id="branch_id" name="branch_id" onchange="this.form.submit()">{branch_opts}</select><input type="hidden" name="from_date" value="{esc(fd)}"><input type="hidden" name="from_time" value="{esc(ft)}"><input type="hidden" name="to_date" value="{esc(td)}"><input type="hidden" name="to_time" value="{esc(tt)}"></form>'''
@@ -3703,6 +3742,8 @@ class Handler(BaseHTTPRequestHandler):
                         admin_update_product(u,form); msg='Product changes saved successfully.'
                     elif action=='stock':
                         admin_set_stock(u,form); msg='Stock correction saved successfully.'
+                    elif action=='stock_bulk':
+                        count=admin_bulk_set_stock(u,form); msg=f'Stock count saved successfully. {count} product(s) updated together.'
                     elif action=='opening':
                         record_opening_stock(u,form); msg='Branch opening stock recorded successfully.'
                     elif action=='cost':
@@ -4254,6 +4295,7 @@ def do_POST(self):
                     admin_update_product_name(u,form); msg='Product name updated successfully.'
                 elif action=='edit': admin_update_product(u,form); msg='Product changes saved successfully.'
                 elif action=='stock': admin_set_stock(u,form); msg='Stock correction saved successfully.'
+                 elif action=='stock_bulk': count=admin_bulk_set_stock(u,form); msg=f'Stock count saved successfully. {count} product(s) updated together.'
                 elif action=='delete': admin_product_delete(u,form.get('product_id'),False,form.get('reason','')); msg='Product deleted/archived successfully.'
                 elif action=='restore': admin_product_delete(u,form.get('product_id'),True,form.get('reason','')); msg='Product restored successfully.'
                 else: raise ValueError('Unknown product action.')
