@@ -4295,7 +4295,7 @@ def do_POST(self):
                     admin_update_product_name(u,form); msg='Product name updated successfully.'
                 elif action=='edit': admin_update_product(u,form); msg='Product changes saved successfully.'
                 elif action=='stock': admin_set_stock(u,form); msg='Stock correction saved successfully.'
-                 elif action=='stock_bulk': count=admin_bulk_set_stock(u,form); msg=f'Stock count saved successfully. {count} product(s) updated together.'
+                elif action=='stock_bulk': count=admin_bulk_set_stock(u,form); msg=f'Stock count saved successfully. {count} product(s) updated together.'
                 elif action=='delete': admin_product_delete(u,form.get('product_id'),False,form.get('reason','')); msg='Product deleted/archived successfully.'
                 elif action=='restore': admin_product_delete(u,form.get('product_id'),True,form.get('reason','')); msg='Product restored successfully.'
                 else: raise ValueError('Unknown product action.')
