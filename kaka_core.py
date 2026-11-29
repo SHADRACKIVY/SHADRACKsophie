@@ -706,8 +706,13 @@ def dashboard(branch_id=None):
     credit_args=(today,int(branch_id)) if branch_id is not None else (today,)
     mp_credit=c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=? AND cp.payment_method="MPESA"'+credit_scope,credit_args).fetchone()
     cash_credit=c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=? AND cp.payment_method="CASH"'+credit_scope,credit_args).fetchone()
-    mp={'v':float(mp_sale['v'] or 0)+float(mp_credit['v'] or 0)}
-    cash={'v':float(cash_sale['v'] or 0)+float(cash_credit['v'] or 0)}
+    # Sales cash/M-Pesa are payments against today's sales only. Previous-invoice
+    # recoveries remain separate so sales revenue reconciles without double counting.
+    mp={'v':float(mp_sale['v'] or 0)}
+    cash={'v':float(cash_sale['v'] or 0)}
+    credit_sales=c.execute('SELECT COALESCE(SUM(total),0) v FROM sales WHERE substr(sold_at,1,10)=? AND customer_type="CREDIT"'+scope,args).fetchone()['v']
+    channel_sales=c.execute('SELECT COALESCE(SUM(CASE WHEN sale_type="RETAIL" THEN total ELSE 0 END),0) retail_revenue,COALESCE(SUM(CASE WHEN sale_type="WHOLESALE" THEN total ELSE 0 END),0) wholesale_revenue FROM sales WHERE substr(sold_at,1,10)=?'+scope,args).fetchone()
+    channel_units=c.execute('SELECT COALESCE(SUM(CASE WHEN s.sale_type="RETAIL" THEN sl.qty ELSE 0 END),0) retail_units,COALESCE(SUM(CASE WHEN s.sale_type="WHOLESALE" THEN sl.qty ELSE 0 END),0) wholesale_units FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE substr(s.sold_at,1,10)=?'+pay_scope,pay_args).fetchone()
     cogs=c.execute('SELECT COALESCE(SUM(sl.qty*sl.unit_cost),0) v,COUNT(*) n,SUM(CASE WHEN COALESCE(sl.cogs_cost_source,"RECORDED")="MISSING_COST" OR COALESCE(sl.unit_cost,0)<=0 THEN 1 ELSE 0 END) missing,SUM(CASE WHEN COALESCE(sl.cogs_cost_source,"RECORDED")="ESTIMATED_CURRENT_AVG_COST" THEN 1 ELSE 0 END) estimated FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE substr(s.sold_at,1,10)=?'+pay_scope,pay_args).fetchone()
     all_revenue=c.execute('SELECT COALESCE(SUM(total),0) v FROM sales WHERE substr(sold_at,1,10)=?'+scope,args).fetchone()['v']
     stock_scope=' AND bs.branch_id=?' if branch_id is not None else ''
@@ -716,7 +721,7 @@ def dashboard(branch_id=None):
     credit_collections=c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=?'+credit_scope,credit_args).fetchone()['v']
     c.close()
     cv=float(cogs['v'] or 0); rev=float(s['v'] or 0)
-    return {'today_sales':rev,'transactions':s['n'],'expenses':p['v'],'mpesa':mp['v'],'cash':cash['v'],'credit_collections':float(credit_collections or 0),'today_cogs':cv,'today_gross_profit':float(all_revenue or 0)-cv,'cogs_lines':int(cogs['n'] or 0),'cogs_missing_lines':int(cogs['missing'] or 0),'cogs_estimated_lines':int(cogs['estimated'] or 0),'stock_value':stock['v'],'stock_retail_value':stock['retail_v'],'stock_units':stock['units'],'low_stock':stock['low'] or 0}
+    return {'today_sales':rev,'transactions':s['n'],'expenses':p['v'],'mpesa':mp['v'],'cash':cash['v'],'credit_sales':float(credit_sales or 0),'retail_sales':float(channel_sales['retail_revenue'] or 0),'wholesale_sales':float(channel_sales['wholesale_revenue'] or 0),'retail_units':float(channel_units['retail_units'] or 0),'wholesale_units':float(channel_units['wholesale_units'] or 0),'cash_credit_recoveries':float(cash_credit['v'] or 0),'mpesa_credit_recoveries':float(mp_credit['v'] or 0),'credit_collections':float(credit_collections or 0),'today_cogs':cv,'today_gross_profit':float(all_revenue or 0)-cv,'cogs_lines':int(cogs['n'] or 0),'cogs_missing_lines':int(cogs['missing'] or 0),'cogs_estimated_lines':int(cogs['estimated'] or 0),'stock_value':stock['v'],'stock_retail_value':stock['retail_v'],'stock_units':stock['units'],'low_stock':stock['low'] or 0}
 
 def live_monitoring(branch_id=None):
     c=db.c(); nowdt=now(); cutoff=(dt.datetime.now(dt.timezone.utc).timestamp()-int(float(get_setting('idle_timeout_minutes','60'))*60))
@@ -757,19 +762,25 @@ def product_sales_report(start,end,branch_id=None):
 def report_data(start,end,branch_id=None):
     c=db.c(); scope=' AND s.branch_id=?' if branch_id is not None else ''
     args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
-    rows=c.execute("""SELECT s.id sale_id,s.branch_id,s.sale_type,s.receipt_no,s.sold_at,COALESCE(cu.full_name,'Walk-in Customer') customer,s.customer_type,COALESCE(u.full_name,'') attended_by,COALESCE(SUM(sl.qty),0) units,s.total,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='CASH'),0) cash,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='MPESA'),0) mpesa FROM sales s LEFT JOIN customers cu ON cu.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN sale_lines sl ON sl.sale_id=s.id WHERE s.sold_at BETWEEN ? AND ?"""+scope+" GROUP BY s.id ORDER BY s.sold_at DESC",args).fetchall(); c.close(); return [dict(r) for r in rows]
+    rows=c.execute("""SELECT s.id sale_id,s.branch_id,s.sale_type,s.receipt_no,s.sold_at,COALESCE(cu.full_name,'Walk-in Customer') customer,s.customer_type,COALESCE(u.full_name,'') attended_by,COALESCE(SUM(sl.qty),0) units,COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units,s.total,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='CASH'),0) cash,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='MPESA'),0) mpesa FROM sales s LEFT JOIN customers cu ON cu.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN sale_lines sl ON sl.sale_id=s.id WHERE s.sold_at BETWEEN ? AND ?"""+scope+" GROUP BY s.id ORDER BY s.sold_at DESC",args).fetchall(); c.close(); return [dict(r) for r in rows]
 
 def stock_report(start,end,branch_id=None):
     c=db.c()
     if branch_id is None:
         # All-branch view is an explicit company total, not a shared product quantity.
-        ps=c.execute('''SELECT p.*,COALESCE(SUM(bs.qty),0) branch_stock_qty,COALESCE(AVG(bs.avg_cost),p.avg_cost) branch_cost,COALESCE(AVG(bs.sell_price),p.sell_price) branch_sell_price,COALESCE(AVG(bs.wholesale_price),p.wholesale_price) branch_wholesale_price,COALESCE(AVG(bs.reorder_level),p.reorder_level) branch_reorder_level,
-                        COALESCE(SUM(bs.qty*bs.avg_cost),0) stock_cost_value
+        ps=c.execute('''SELECT p.*,COALESCE(SUM(bs.qty),0) branch_stock_qty,
+                        COALESCE(SUM(bs.qty*bs.avg_cost)/NULLIF(SUM(bs.qty),0),AVG(bs.avg_cost),p.avg_cost) branch_cost,
+                        COALESCE(SUM(bs.qty*bs.sell_price)/NULLIF(SUM(bs.qty),0),AVG(bs.sell_price),p.sell_price) branch_sell_price,
+                        COALESCE(SUM(bs.qty*bs.wholesale_price)/NULLIF(SUM(bs.qty),0),AVG(bs.wholesale_price),p.wholesale_price) branch_wholesale_price,
+                        COALESCE(AVG(bs.reorder_level),p.reorder_level) branch_reorder_level,
+                        COALESCE(SUM(bs.qty*bs.avg_cost),0) stock_cost_value,
+                        COALESCE(SUM(bs.qty*bs.sell_price),0) stock_retail_value
                         FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id
                         WHERE p.active=1 GROUP BY p.id ORDER BY p.name''').fetchall()
     else:
         ps=c.execute('''SELECT p.*,COALESCE(bs.qty,0) branch_stock_qty,COALESCE(bs.avg_cost,p.avg_cost) branch_cost,COALESCE(bs.sell_price,p.sell_price) branch_sell_price,COALESCE(bs.wholesale_price,p.wholesale_price) branch_wholesale_price,COALESCE(bs.reorder_level,p.reorder_level) branch_reorder_level,
-                        COALESCE(bs.qty*bs.avg_cost,0) stock_cost_value
+                        COALESCE(bs.qty*bs.avg_cost,0) stock_cost_value,
+                        COALESCE(bs.qty*bs.sell_price,0) stock_retail_value
                         FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?
                         WHERE p.active=1 ORDER BY p.name''',(int(branch_id),)).fetchall()
     out=[]
@@ -793,7 +804,7 @@ def stock_report(start,end,branch_id=None):
         opening=float(opening_net or 0); closing=opening+float(pur or 0)-float(sold or 0)+float(adjustments or 0)
         current_qty=float(p['branch_stock_qty'] or 0)
         unit_cost=float(p['branch_cost'] or 0)
-        out.append({'product_id':int(p['id']),'sku':p['sku'],'name':p['name'],'category':p['category'],'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':float(adjustments or 0),'closing':closing,'sell_price':p['branch_sell_price'],'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],'avg_cost':unit_cost,'stock_value':current_qty*unit_cost,'retail_units':float(split['retail_units'] or 0),'wholesale_units':float(split['wholesale_units'] or 0),'retail_revenue':float(split['retail_revenue'] or 0),'wholesale_revenue':float(split['wholesale_revenue'] or 0),'reorder_level':p['branch_reorder_level'],'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
+        out.append({'product_id':int(p['id']),'sku':p['sku'],'name':p['name'],'category':p['category'],'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':float(adjustments or 0),'closing':closing,'ledger_variance':current_qty-closing,'sell_price':p['branch_sell_price'],'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],'avg_cost':unit_cost,'stock_value':float(p['stock_cost_value'] or 0),'stock_retail_value':float(p['stock_retail_value'] or 0),'retail_units':float(split['retail_units'] or 0),'wholesale_units':float(split['wholesale_units'] or 0),'retail_revenue':float(split['retail_revenue'] or 0),'wholesale_revenue':float(split['wholesale_revenue'] or 0),'reorder_level':p['branch_reorder_level'],'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
     for r in out:
         unit_total=r['retail_units']+r['wholesale_units']; rev_total=r['retail_revenue']+r['wholesale_revenue']
         r['retail_units_pct']=100*r['retail_units']/unit_total if unit_total else 0
