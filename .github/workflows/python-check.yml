@@ -64,7 +64,7 @@ jobs:
           assert (sale_row["opening"],sale_row["purchased"],sale_row["sold"],sale_row["closing"]) == (85,0,10,75), sale_row
           # Restore the fixture timestamps so the independent dashboard-today checks remain valid.
           c=core.db.c()
-          c.execute("UPDATE stock_movements SET movement_time=? WHERE product_id=? AND branch_id=?",(ts,p,b2))
+          c.execute("UPDATE stock_movements SET movement_time=? WHERE product_id=? AND branch_id=? AND movement_type!='OPENING_STOCK'",(ts,p,b2))
           c.execute("UPDATE purchases SET purchased_at=? WHERE branch_id=?",(ts,b2))
           c.execute("UPDATE sales SET sold_at=? WHERE branch_id=?",(ts,b2))
           c.commit(); c.close()
