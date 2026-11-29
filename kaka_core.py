@@ -696,7 +696,7 @@ def dashboard(branch_id=None):
     c=db.c(); today=now().strftime('%Y-%m-%d')
     scope=' AND branch_id=?' if branch_id is not None else ''
     args=(today,int(branch_id)) if branch_id is not None else (today,)
-    s=c.execute('SELECT COALESCE(SUM(total),0) v,COUNT(*) n FROM sales WHERE substr(sold_at,1,10)=? AND customer_type<>"CREDIT"'+scope,args).fetchone()
+    s=c.execute('SELECT COALESCE(SUM(total),0) v,COUNT(*) n FROM sales WHERE substr(sold_at,1,10)=?'+scope,args).fetchone()
     p=c.execute('SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE substr(expense_date,1,10)=?'+scope,args).fetchone()
     pay_scope=' AND s.branch_id=?' if branch_id is not None else ''
     pay_args=(today,int(branch_id)) if branch_id is not None else (today,)
@@ -727,7 +727,7 @@ def live_monitoring(branch_id=None):
     today=nowdt.strftime('%Y-%m-%d')
     scope=' AND branch_id=?' if branch_id is not None else ''
     args=(today,int(branch_id)) if branch_id is not None else (today,)
-    k=c.execute("SELECT COALESCE(SUM(total),0) sales,COUNT(*) transactions FROM sales WHERE substr(sold_at,1,10)=? AND customer_type<>'CREDIT'"+scope,args).fetchone()
+    k=c.execute("SELECT COALESCE(SUM(total),0) sales,COUNT(*) transactions FROM sales WHERE substr(sold_at,1,10)=?"+scope,args).fetchone()
     p=c.execute("SELECT COALESCE(SUM(total),0) purchases,COUNT(*) n FROM purchases WHERE substr(purchased_at,1,10)=?"+scope,args).fetchone()
     e=c.execute("SELECT COALESCE(SUM(amount),0) expenses,COUNT(*) n FROM expenses WHERE substr(expense_date,1,10)=?"+scope,args).fetchone()
     pay_scope=' AND s.branch_id=?' if branch_id is not None else ''
