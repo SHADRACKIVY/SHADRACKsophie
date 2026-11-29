@@ -633,7 +633,14 @@ def admin_update_product(u, form):
     try:
         p=c.execute('SELECT * FROM products WHERE id=?',(pid,)).fetchone()
         if not p: raise ValueError('Product not found.')
-        ts=now(); c.execute('UPDATE products SET name=?,category=?,sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE id=?',(name,cat,sell,wholesale,reorder,ts,pid)); core.db.audit(c,u,'UPDATE','PRODUCT',pid,f'Edited {p["product_no"] or pid}; retail_price={sell:.2f}; wholesale_price={wholesale:.2f}; reorder={reorder}; reason={reason}'); c.commit()
+        ts=now()
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('UPDATE products SET name=?,category=?,sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE id=?',(name,cat,sell,wholesale,reorder,ts,pid))
+        # Product-page price edits are company-wide: synchronize every branch price
+        # so Stock Report, POS and other branch-scoped views show the new prices.
+        c.execute('UPDATE branch_stock SET sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE product_id=?',(sell,wholesale,reorder,ts,pid))
+        core.db.audit(c,u,'UPDATE','PRODUCT',pid,f'Edited {p["product_no"] or pid}; retail_price={sell:.2f}; wholesale_price={wholesale:.2f}; reorder={reorder}; synchronized branch prices; reason={reason}')
+        c.commit()
     except Exception:
         c.rollback(); raise
     finally: c.close()
