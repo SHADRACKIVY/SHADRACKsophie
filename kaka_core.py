@@ -234,7 +234,7 @@ class DB:
             ('AI_ASSISTANT','KAKA LIQUOR WINES AND SPIRIT AI Assistant','Ask business questions and get explanations from system data.')
         ]
         sales_defaults={'VIEW_DASHBOARD','CREATE_SALE','CREATE_PURCHASE','RECORD_EXPENSE','MANAGE_CUSTOMERS','VIEW_REPORTS','VIEW_STOCK','LIVE_MONITORING','PRINT_EXPORT','CREDIT_SALES','CREDIT_REPAYMENTS','MANAGE_PRODUCTS','AI_ASSISTANT'}
-        management_defaults={'VIEW_DASHBOARD','VIEW_REPORTS','VIEW_STOCK','VIEW_LEDGER','PRINT_EXPORT','AI_ASSISTANT','MANAGE_PRODUCTS'}
+        management_defaults={'VIEW_DASHBOARD','VIEW_REPORTS','VIEW_STOCK','VIEW_LEDGER','PRINT_EXPORT','AI_ASSISTANT','MANAGE_PRODUCTS','CREATE_PURCHASE'}
         for key,label,desc in permission_defs:
             c.execute('INSERT OR IGNORE INTO permissions(key,label,description) VALUES(?,?,?)',(key,label,desc))
             c.execute('INSERT OR IGNORE INTO role_permissions(role,key,enabled) VALUES(?,?,?)',('ADMIN',key,1))
@@ -244,6 +244,8 @@ class DB:
         # Ensure Product Registration is enabled for every Management account,
         # including existing accounts whose older permission overrides disabled it.
         c.execute("UPDATE role_permissions SET enabled=1 WHERE role='MANAGEMENT' AND key='MANAGE_PRODUCTS'")
+        c.execute("UPDATE role_permissions SET enabled=1 WHERE role='MANAGEMENT' AND key='CREATE_PURCHASE'")
+        c.execute("""INSERT INTO user_permissions(user_id,key,enabled) SELECT id,'CREATE_PURCHASE',1 FROM users WHERE access_role='MANAGEMENT' ON CONFLICT(user_id,key) DO UPDATE SET enabled=1""")
         c.execute("""INSERT INTO user_permissions(user_id,key,enabled)
                      SELECT id,'MANAGE_PRODUCTS',1 FROM users WHERE access_role='MANAGEMENT'
                      ON CONFLICT(user_id,key) DO UPDATE SET enabled=1""")
