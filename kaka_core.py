@@ -849,15 +849,21 @@ def stock_report(start,end,branch_id=None):
         sold=c.execute('SELECT COALESCE(SUM(sl.qty),0) q FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE sl.product_id=? AND s.sold_at BETWEEN ? AND ?'+sale_clause,sale_args).fetchone()['q']
         split=c.execute("SELECT COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units, COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units, COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty*sl.unit_price ELSE 0 END),0) retail_revenue, COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty*sl.unit_price ELSE 0 END),0) wholesale_revenue FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE sl.product_id=? AND s.sold_at BETWEEN ? AND ?"+sale_clause,sale_args).fetchone()
         for k in totals: totals[k]+=float(split[k] or 0)
-        # Calculate opening and closing from this branch's movement ledger; historical shared stock is never reused.
+        # Reconstruct the selected period's opening from the live branch balance backwards.
+        # This anchors history to the quantity actually held now, so legacy products whose
+        # first recorded movement was a sale/purchase (with no OPENING_STOCK row) do not
+        # start at zero or a negative quantity. Reverse every recorded movement after start.
         movement_filter=' AND branch_id=?' if branch_id is not None else ''
-        movement_args=(p['id'],start,int(branch_id)) if branch_id is not None else (p['id'],start)
-        opening_net=c.execute("SELECT COALESCE(SUM(CASE WHEN movement_type='SALE' THEN -ABS(qty) WHEN movement_type='TRANSFER_OUT' THEN -ABS(qty) WHEN movement_type IN ('PURCHASE','OPENING_STOCK','TRANSFER_IN','ADMIN_SALE_REVERSAL') THEN ABS(qty) ELSE qty END),0) q FROM stock_movements WHERE product_id=? AND movement_time<?"+movement_filter,movement_args).fetchone()['q']
+        current_qty=float(p['branch_stock_qty'] or 0)
+        after_args=(p['id'],start,int(branch_id)) if branch_id is not None else (p['id'],start)
+        pur_after=c.execute('SELECT COALESCE(SUM(pl.qty),0) q FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id WHERE pl.product_id=? AND pu.purchased_at>=?'+(' AND pu.branch_id=?' if branch_id is not None else ''),after_args).fetchone()['q']
+        sold_after=c.execute('SELECT COALESCE(SUM(sl.qty),0) q FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE sl.product_id=? AND s.sold_at>=?'+(' AND s.branch_id=?' if branch_id is not None else ''),after_args).fetchone()['q']
+        adjustments_after=c.execute("SELECT COALESCE(SUM(qty),0) q FROM stock_movements WHERE product_id=? AND movement_time>=? AND movement_type NOT IN ('SALE','PURCHASE')"+movement_filter,after_args).fetchone()['q']
+        opening=current_qty-float(pur_after or 0)+float(sold_after or 0)-float(adjustments_after or 0)
         adj_clause=' AND branch_id=?' if branch_id is not None else ''
         adj_args=(p['id'],start,end,int(branch_id)) if branch_id is not None else (p['id'],start,end)
         adjustments=c.execute("SELECT COALESCE(SUM(CASE WHEN movement_type IN ('SALE','PURCHASE') THEN 0 ELSE qty END),0) q FROM stock_movements WHERE product_id=? AND movement_time BETWEEN ? AND ?"+adj_clause,adj_args).fetchone()['q']
-        opening=float(opening_net or 0); closing=opening+float(pur or 0)-float(sold or 0)+float(adjustments or 0)
-        current_qty=float(p['branch_stock_qty'] or 0)
+        closing=opening+float(pur or 0)-float(sold or 0)+float(adjustments or 0)
         unit_cost=float(p['branch_cost'] or 0)
         out.append({'product_id':int(p['id']),'sku':p['sku'],'name':p['name'],'category':p['category'],'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':float(adjustments or 0),'closing':closing,'ledger_variance':current_qty-closing,'sell_price':p['branch_sell_price'],'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],'avg_cost':unit_cost,'stock_value':float(p['stock_cost_value'] or 0),'stock_retail_value':float(p['stock_retail_value'] or 0),'retail_units':float(split['retail_units'] or 0),'wholesale_units':float(split['wholesale_units'] or 0),'retail_revenue':float(split['retail_revenue'] or 0),'wholesale_revenue':float(split['wholesale_revenue'] or 0),'reorder_level':p['branch_reorder_level'],'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
     for r in out:
