@@ -3278,7 +3278,10 @@ def admin_record_change(u, form):
                 inventory_value=max(0.0,current_qty*current_cost-old_total+new_total)
                 new_avg=inventory_value/new_stock if new_stock>0 else 0.0
                 before=f'supplier={row["supplier"]}; qty={old_qty:g}; unit_cost={old_cost:.2f}; total={row["total"]:.2f}; method={row["payment_method"]}; reference={row["reference"]}'
-                c.execute('UPDATE purchases SET supplier=?,payment_method=?,total=?,reference=? WHERE id=?',(supplier,method,new_total,ref,rid)); c.execute('UPDATE purchase_lines SET qty=?,unit_cost=?,total=? WHERE id=?',(new_qty,new_cost,new_total,row['line_id'])); c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,buy_price=?,updated_at=? WHERE branch_id=? AND product_id=?',(new_stock,new_avg,new_cost,ts,branch_id,row['product_id']))
+                c.execute('UPDATE purchase_lines SET qty=?,unit_cost=?,total=? WHERE id=?',(new_qty,new_cost,new_total,row['line_id']))
+                purchase_total=float(c.execute('SELECT COALESCE(SUM(total),0) FROM purchase_lines WHERE purchase_id=?',(rid,)).fetchone()[0] or 0)
+                c.execute('UPDATE purchases SET supplier=?,payment_method=?,total=?,reference=? WHERE id=?',(supplier,method,purchase_total,ref,rid))
+                c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,buy_price=?,updated_at=? WHERE branch_id=? AND product_id=?',(new_stock,new_avg,new_cost,ts,branch_id,row['product_id']))
                 c.execute('UPDATE stock_movements SET qty=?,unit_cost=?,after_qty=before_qty+?,reference=? WHERE movement_type="PURCHASE" AND reference=? AND product_id=? AND branch_id=?',(new_qty,new_cost,new_qty,row['purchase_no'],row['purchase_no'],row['product_id'],branch_id))
                 after=f'supplier={supplier}; qty={new_qty}; unit_cost={new_cost:.2f}; total={new_total:.2f}; method={method}; reference={ref}; resulting_stock={new_stock:g}; avg_cost={new_avg:.2f}'
                 core.db.audit(c,u,'ADMIN_EDIT','PURCHASE',rid,f'reason={reason}; before=[{before}]; after=[{after}]; historical sale COGS snapshots unchanged')
@@ -4554,7 +4557,10 @@ def do_POST(self):
                 core.update_settings(u,{'business_logo_filename':filename,'change_reason':reason}); add_flash(session_token(self),'Business logo uploaded successfully.','success'); return redirect(self,'/settings')
             except Exception as e: return send_html(self,settings_page(u,str(e)),400)
         if path=='/admin/record-change':
-            if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
+            entity=(form.get('entity') or '').strip().lower()
+            action=(form.get('action') or '').strip().lower()
+            if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and entity=='purchase' and action=='edit'):
+                raise PermissionError('Administrator permission required for this record change.')
             admin_record_change(u,form)
             add_flash(session_token(self),'Record updated. The change reason was recorded in the Audit Log.','success')
             target={'sale':'/reports','purchase':'/purchases','expense':'/expenses'}.get(form.get('entity'),'/' )
