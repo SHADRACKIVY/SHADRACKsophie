@@ -1540,7 +1540,7 @@ def purchase_page(u, message='', query=None):
         purchase_branch_field=f'<div><label>Receiving Branch *</label><select name="branch_id" required>{purchase_branch_opts}</select></div>'
     else: purchase_branch_field=f'<input type="hidden" name="branch_id" value="{int(u.get("branch_id") or 0)}">'
     purchase_selector=branch_scope_selector(u,query,'/purchases')
-    if role_name(u)=='ADMIN':
+    if role_name(u) in ('ADMIN','MANAGEMENT'):
         purchase_rows=[]
         for r in rows:
             pid=int(r['purchase_id'])
@@ -3240,7 +3240,7 @@ def financials_post(handler,u,form):
 
 def admin_record_change(u, form):
     entity=(form.get('entity') or '').strip().lower(); action=(form.get('action') or '').strip().lower(); reason=(form.get('reason') or '').strip()
-    if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
+    if role_name(u)!='ADMIN' and not (entity=='purchase' and action=='edit' and role_name(u)=='MANAGEMENT'): raise PermissionError('Administrator or Management purchase-edit permission required.')
     if len(reason)<5: raise ValueError('A clear reason of at least 5 characters is required for every edit or deletion.')
     rid=int(form.get('record_id','0') or 0)
     if rid<=0: raise ValueError('Record identifier is invalid.')
