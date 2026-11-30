@@ -12,6 +12,37 @@ jobs:
           python-version: '3.12'
       - name: Compile application modules
         run: python -m compileall -q .
+      - name: Historical daily stock opening reconciliation test
+        env:
+          KAKA_DATA_DIR: /tmp/montez-stock-opening-test
+          KAKA_INITIAL_ADMIN_PASSWORD: Test-Only-Strong-Password-2026
+        run: |
+          python - <<'PY'
+          import os, shutil
+          shutil.rmtree(os.environ["KAKA_DATA_DIR"], ignore_errors=True)
+          import kaka_core as core
+          c=core.db.c()
+          ts=core.now_str()
+          branch=c.execute("INSERT INTO branches(name,code,created_at,updated_at) VALUES(?,?,?,?)",("Stock Test Branch","STOCK-T",ts,ts)).lastrowid
+          product=c.execute("INSERT INTO products(sku,name,category,unit,sell_price,wholesale_price,avg_cost,stock_qty,reorder_level,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",("STOCK-T-001","Legacy Stock Product","Test","bottle",100,90,60,0,2,1,ts,ts)).lastrowid
+          user=c.execute("INSERT INTO users(username,full_name,password_hash,role,access_role,active,created_at,updated_at,branch_id) VALUES(?,?,?,?,?,?,?,?,?)",("stocktest","Stock Test User",core.sha("test-password"),"SALES","SALES",1,ts,ts,branch)).lastrowid
+          c.execute("INSERT INTO branch_stock(branch_id,product_id,qty,avg_cost,buy_price,sell_price,wholesale_price,reorder_level,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",(branch,product,95,60,60,100,90,2,ts))
+          sale=c.execute("INSERT INTO sales(receipt_no,sold_at,user_id,customer_type,total,sale_type,branch_id) VALUES(?,?,?,?,?,?,?)",("STOCK-TEST-SALE","2026-11-02 10:00:00",user,"WALK_IN",500,"RETAIL",branch)).lastrowid
+          c.execute("INSERT INTO sale_lines(sale_id,product_id,qty,unit_price,unit_cost,cogs_cost_source) VALUES(?,?,?,?,?,?)",(sale,product,5,100,60,"RECORDED"))
+          # Legacy history: first movement is a sale; no OPENING_STOCK row exists.
+          c.execute("INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)",("2026-11-02 10:00:00",user,product,"SALE",5,100,95,60,"STOCK-TEST-SALE",branch))
+          c.commit(); c.close()
+          yesterday=core.stock_report("2026-11-01 00:00:00","2026-11-01 23:59:59",branch)
+          sale_day=core.stock_report("2026-11-02 00:00:00","2026-11-02 23:59:59",branch)
+          today=core.stock_report("2026-11-03 00:00:00","2026-11-03 23:59:59",branch)
+          a=next(x for x in yesterday if x["product_id"]==product)
+          b=next(x for x in sale_day if x["product_id"]==product)
+          d=next(x for x in today if x["product_id"]==product)
+          assert (a["opening"],a["closing"])==(100,100), a
+          assert (b["opening"],b["sold"],b["closing"])==(100,5,95), b
+          assert d["opening"]==b["closing"]==95, (b,d)
+          print("PASS: Legacy opening balance is anchored to the first movement snapshot; yesterday closing equals today's opening.")
+          PY
       - name: Settings and role permissions smoke test
         env:
           KAKA_DATA_DIR: /tmp/montez-role-settings-test
