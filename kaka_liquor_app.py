@@ -1545,7 +1545,11 @@ def purchase_page(u, message='', query=None):
         for r in rows:
             pid=int(r['purchase_id'])
             payment_opts=''.join('<option '+('selected' if x==r['payment_method'] else '')+'>'+x+'</option>' for x in ('Cash','M-Pesa','Credit'))
-            delete_action=f'''{delete_action}</details>'''
+            edit_action=f'''<details><summary class="btn">EDIT PURCHASE</summary><form method="post" action="/admin/record-change" class="card" style="min-width:260px;margin-top:8px">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="entity" value="purchase"><input type="hidden" name="action" value="edit"><input type="hidden" name="record_id" value="{pid}"><label>Supplier</label><input name="supplier" value="{esc(r['supplier'])}" required><label>Quantity</label><input type="number" name="qty" min="1" step="1" value="{r['qty']}" required><label>Unit cost</label><input type="number" name="unit_cost" min="0" step="0.01" value="{float(r['unit_cost']):.2f}" required><label>Payment method</label><select name="payment_method">{payment_opts}</select><label>Reference</label><input name="reference" value="{esc(r['reference'] or '')}"><label>Reason (required)</label><textarea name="reason" required minlength="5"></textarea><button class="btn gold" type="submit">SAVE EDIT</button></form>{delete_action}</details>'''
+            delete_action=''
+            if role_name(u)=='ADMIN':
+                delete_action=f'''<form method="post" action="/admin/record-change" class="card" style="margin-top:8px" onsubmit="return confirm('Delete this purchase and reverse its stock impact?')">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="entity" value="purchase"><input type="hidden" name="action" value="delete"><input type="hidden" name="record_id" value="{pid}"><label>Reason (required)</label><textarea name="reason" required minlength="5"></textarea><button class="btn danger" type="submit">DELETE PURCHASE</button></form>'''
+            actions=edit_action
             purchase_rows.append([esc(r['purchased_at']),esc(r['purchase_no']),esc(r['supplier']),esc(r['product']),r['qty'],money(r['unit_cost']),money(r['total']),esc(r['payment_method']),esc(r['full_name']),actions])
         purchases_table=html_table(['Date & Time','Purchase','Supplier','Product','Qty','Unit Cost','Total','Payment','By','Admin Actions'],purchase_rows)
     else:
