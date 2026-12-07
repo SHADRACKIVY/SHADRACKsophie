@@ -3692,7 +3692,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global CURRENT_HANDLER
         CURRENT_HANDLER=self
-        path=urlparse(self.path).path; form=parse_form(self)
+        path=urlparse(self.path).path
+        # Compatibility for stale browser/PWA JavaScript that submits to the
+        # stringified form.action property instead of the form action URL.
+        if path.replace('%20',' ').lower() == '/[object htmlinputelement]':
+            path='/admin/record-change'
+        form=parse_form(self)
         try:
             if path=='/login': return self.login_post(form)
             u=require_user(self)
