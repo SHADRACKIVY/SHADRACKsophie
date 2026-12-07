@@ -206,9 +206,9 @@ def check_csrf(handler, form):
             and str(form.get('entity', '')).lower() == 'sale'
             and str(form.get('action', '')).lower() == 'delete'
             and same_origin_request(handler)):
-        # The request must still be authenticated by require_user() and must
-        # originate from this exact host. Do not depend on a custom JS header:
-        # older cached/PWA copies of the Sales page may not send it.
+        # require_user() has already authenticated the session. The exact
+        # same-origin check avoids dependence on headers in cached PWA scripts.
+        return True
     return False
 
 
