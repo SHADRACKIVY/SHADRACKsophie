@@ -195,7 +195,20 @@ def csrf_for(token):
 def check_csrf(handler, form):
     token = session_token(handler)
     expected = CSRF.get(token, '')
-    return bool(expected and secrets.compare_digest(expected, form.get('csrf', '')))
+    if expected and secrets.compare_digest(expected, form.get('csrf', '')):
+        return True
+    # Historical-sale deletion is an authenticated, same-origin AJAX action.
+    # A same-origin check is a safe recovery path when the in-memory CSRF map
+    # was refreshed independently (for example after a worker restart).
+    # require_user() runs before this check, and the dedicated header prevents
+    # ordinary cross-site form posts from using this exception.
+    if (urlparse(handler.path).path == '/admin/record-change'
+            and str(form.get('entity', '')).lower() == 'sale'
+            and str(form.get('action', '')).lower() == 'delete'
+            and handler.headers.get('X-MONTEZ-DELETE-SALE') == '1'
+            and same_origin_request(handler)):
+        return True
+    return False
 
 
 def session_token(handler):
@@ -1391,8 +1404,10 @@ window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRe
     const button=form.querySelector('button[type="submit"]');
     if(button){button.disabled=true;button.dataset.originalText=button.textContent;button.textContent='DELETING…';}
     try{
-      const deleteUrl=form.getAttribute('action') || window.location.pathname;
-      const response=await fetch(deleteUrl,{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json'}});
+      // Use a fixed endpoint. Never read form.action: controls named
+      // "action" can shadow the HTMLFormElement.action property in legacy browsers.
+      const deleteUrl='/admin/record-change';
+      const response=await fetch(deleteUrl,{method:'POST',body:new FormData(form),credentials:'same-origin',cache:'no-store',headers:{'X-Requested-With':'XMLHttpRequest','X-MONTEZ-DELETE-SALE':'1','Accept':'application/json'}});
       const responseText=await response.text();
       let result;
       try{result=JSON.parse(responseText);}catch(parseError){throw new Error('The server returned an unexpected response. Your sale was not confirmed as deleted. Please sign in again and retry.');}
