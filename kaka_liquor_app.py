@@ -4004,8 +4004,12 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/reports': return self.reports_post(u,form)
             return send_html(self,error_page('Not found',404),404)
         except PermissionError as e:
+            if path=='/admin/record-change' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
+                core.send_json(self,{'ok':False,'message':str(e)},403); return
             return send_html(self,error_page(str(e),403),403)
         except Exception as e:
+            if path=='/admin/record-change' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
+                core.send_json(self,{'ok':False,'message':str(e)},400); return
             return send_html(self,error_page(str(e),500),500)
     def login_post(self, form):
         username=form.get('username','').strip(); password=form.get('password','')
