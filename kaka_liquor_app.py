@@ -205,9 +205,10 @@ def check_csrf(handler, form):
     if (urlparse(handler.path).path == '/admin/record-change'
             and str(form.get('entity', '')).lower() == 'sale'
             and str(form.get('action', '')).lower() == 'delete'
-            and handler.headers.get('X-MONTEZ-DELETE-SALE') == '1'
             and same_origin_request(handler)):
-        return True
+        # The request must still be authenticated by require_user() and must
+        # originate from this exact host. Do not depend on a custom JS header:
+        # older cached/PWA copies of the Sales page may not send it.
     return False
 
 
