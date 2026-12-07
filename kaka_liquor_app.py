@@ -1391,7 +1391,8 @@ window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRe
     const button=form.querySelector('button[type="submit"]');
     if(button){button.disabled=true;button.dataset.originalText=button.textContent;button.textContent='DELETING…';}
     try{
-      const response=await fetch(form.action,{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json'}});
+      const deleteUrl=form.getAttribute('action') || window.location.pathname;
+      const response=await fetch(deleteUrl,{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json'}});
       const responseText=await response.text();
       let result;
       try{result=JSON.parse(responseText);}catch(parseError){throw new Error('The server returned an unexpected response. Your sale was not confirmed as deleted. Please sign in again and retry.');}
