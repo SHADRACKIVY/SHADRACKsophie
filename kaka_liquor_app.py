@@ -1381,12 +1381,47 @@ function confirmDirectMpesa(i){var phoneEl=document.getElementById('mpesa_phone_
 function requestMpesa(i){var amt=parseFloat(document.getElementById('payment_amount_'+i).value||'0')||0;var phone=document.getElementById('mpesa_phone_'+i).value.trim();var status=document.getElementById('mpesa_status_'+i),btn=document.getElementById('mpesa_request_'+i),csrf=document.querySelector('input[name=csrf]');if(amt<=0){alert('Enter the payment amount first.');return;}if(!phone){alert('Enter the customer M-Pesa phone number.');return;}status.textContent='Sending M-Pesa prompt…';btn.disabled=true;var body=new URLSearchParams();body.set('csrf',csrf?csrf.value:'');body.set('amount',amt.toFixed(2));body.set('phone',phone);body.set('sequence_no',String(i));body.set('all_mpesa',Array.prototype.slice.call(document.querySelectorAll('select[name^=payment_method_]')).every(function(x){return x.value==='MPESA'})?'1':'');var pp=document.getElementById('sale_product');var qq=document.getElementById('sale_qty');if(pp&&qq){body.set('product_id',pp.value||'');body.set('qty',qq.value||'');var st=document.getElementById('sale_type');body.set('sale_type',st?st.value:'RETAIL');var branchInput=document.querySelector('[name=branch_id]');body.set('branch_id',branchInput?branchInput.value:'');var n=document.getElementById('payment_count');body.set('payment_count',n?n.value:'1');body.set('batch_id',(document.getElementById('mpesa_batch_id')||{}).value||'');var pprice=selectedProductPrice();body.set('total',(pprice*(parseFloat(qq.value||'0')||0)).toFixed(2));for(var j=1;j<=parseInt(n?n.value:'1',10);j++){var ai=document.getElementById('payment_amount_'+j);body.set('payment_amount_'+j,ai?ai.value:'0');}}fetch('/api/mpesa/stk-request',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(x){if(!x.ok)throw new Error(x.d.error||'Unable to send M-Pesa prompt.');status.textContent='Prompt sent. Waiting for customer payment…';if(x.d.batch_id){var bh=document.getElementById('mpesa_batch_id');if(bh)bh.value=x.d.batch_id;}var checkout=x.d.CheckoutRequestID||x.d.checkout_request_id,tries=0;var timer=setInterval(function(){tries++;fetch('/api/mpesa/stk-status?checkout_request_id='+encodeURIComponent(checkout),{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){if(d.status==='SUCCESS'&&d.mpesa_code){clearInterval(timer);document.getElementById('mpesa_code_'+i).value=d.mpesa_code;status.textContent=d.message||(d.auto_saved?'PAYMENT RECEIVED · SALE SAVED AUTOMATICALLY · '+d.mpesa_code:'PAYMENT RECEIVED · M-Pesa code '+d.mpesa_code+' · Click SAVE SALE to finish.');btn.textContent=d.auto_saved?'SALE SAVED':'PAYMENT RECEIVED';btn.disabled=false;if(d.auto_saved){window.location='/sales';return;}}else if(d.status==='FAILED'||d.status==='REVIEW'){clearInterval(timer);status.textContent=d.message||'M-Pesa payment needs Administrator review.';btn.disabled=false;}else if(tries>=60){clearInterval(timer);status.textContent='Still pending. Check M-Pesa Monitor.';btn.disabled=false;}}).catch(function(){if(tries>=60){clearInterval(timer);status.textContent='Unable to check payment status.';btn.disabled=false;}});},2000);}).catch(function(e){status.textContent=e.message;btn.disabled=false;});}
 function escapeHtml(v){return String(v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRegisteredPrice();toggleCustomerMode();if(document.getElementById('selected_customer_id').value){document.getElementById('customer_mode').value='CREDIT';document.querySelector('input[value="EXISTING"]').checked=true;toggleCustomerMode();toggleCreditChoice();}var form=document.getElementById('sales_form');if(form){form.addEventListener('submit',function(ev){var mode=document.getElementById('customer_mode').value;if(mode==='CREDIT'){if(!document.getElementById('due_date').value||!document.getElementById('collateral').value.trim()){ev.preventDefault();alert('Credit invoices require a due date and collateral details.');return;}}else{var count=parseInt(document.getElementById('payment_count').value||'1',10);for(var i=1;i<=count;i++){var m=document.getElementById('payment_method_'+i),c=document.getElementById('mpesa_code_'+i);if(__REQUIRE_MPESA_CODE__&&m&&m.value==='MPESA'&&c&&!c.value.trim()){ev.preventDefault();c.required=true;c.focus();alert('Enter the M-Pesa transaction code for every M-Pesa payment.');return;}}}});}});
+</script>
+<script>
+(function(){
+  document.addEventListener('submit',async function(event){
+    const form=event.target;
+    if(!form.matches('form[data-ajax-delete-sale="1"]')) return;
+    event.preventDefault();
+    const button=form.querySelector('button[type="submit"]');
+    if(button){button.disabled=true;button.dataset.originalText=button.textContent;button.textContent='DELETING…';}
+    try{
+      const response=await fetch(form.action,{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json'}});
+      const result=await response.json();
+      if(!response.ok || !result.ok) throw new Error(result.message||'Sale deletion failed. Please try again.');
+      const row=form.closest('tr');
+      if(row) row.remove();
+      const details=form.closest('details');
+      if(details) details.remove();
+      let notice=document.getElementById('sale-delete-success');
+      if(!notice){
+        notice=document.createElement('div');
+        notice.id='sale-delete-success';
+        notice.className='flash success';
+        const table=document.querySelector('table');
+        (table&&table.parentElement?table.parentElement:form.parentElement).insertBefore(notice,table||form);
+      }
+      notice.textContent=result.message||'Sale successfully deleted.';
+      notice.scrollIntoView({behavior:'smooth',block:'nearest'});
+    }catch(error){
+      let notice=document.getElementById('sale-delete-error');
+      if(!notice){notice=document.createElement('div');notice.id='sale-delete-error';notice.className='flash error';form.prepend(notice);}
+      notice.textContent=error.message||'Unable to delete sale. Please try again.';
+      if(button){button.disabled=false;button.textContent=button.dataset.originalText||'CONFIRM DELETE';}
+    }
+  });
+})();
 </script>'''
     recent_rows=[]
     for r in rows:
         actions=f'<div class="inline-actions"><a class="btn" href="/sales/receipt?receipt={quote(r["receipt_no"])}">OPEN INVOICE / VIEW</a><a class="btn" href="/sales/export?receipt={quote(r["receipt_no"])}&format=pdf">PDF</a><a class="btn" href="/sales/export?receipt={quote(r["receipt_no"])}&format=xlsx">EXCEL</a>'
         if role_name(u) in ('ADMIN','MANAGEMENT'):
-            actions+=f'''<details><summary class="btn danger">DELETE SALE</summary><form method="post" action="/admin/record-change" class="card" style="min-width:220px;margin-top:8px" onsubmit="return confirm('This permanently removes the recorded sale and its payment/credit allocations, and returns the sold quantities to branch stock. Confirm the goods were physically returned and any cash/M-Pesa refund was handled separately. Continue?')">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="entity" value="sale"><input type="hidden" name="action" value="delete"><input type="hidden" name="record_id" value="{int(r['sale_id'])}"><label>Reason for deletion (required)</label><textarea name="reason" required minlength="5" placeholder="Explain why this sale is being cancelled"></textarea><button class="btn danger" type="submit">CONFIRM DELETE</button></form></details>'''
+            actions+=f'''<details><summary class="btn danger">DELETE SALE</summary><form method="post" action="/admin/record-change" class="card" data-ajax-delete-sale="1" style="min-width:220px;margin-top:8px" onsubmit="return confirm('This permanently removes the recorded sale and its payment/credit allocations, and returns the sold quantities to branch stock. Confirm the goods were physically returned and any cash/M-Pesa refund was handled separately. Continue?')">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="entity" value="sale"><input type="hidden" name="action" value="delete"><input type="hidden" name="record_id" value="{int(r['sale_id'])}"><label>Reason for deletion (required)</label><textarea name="reason" required minlength="5" placeholder="Explain why this sale is being cancelled"></textarea><button class="btn danger" type="submit">CONFIRM DELETE</button></form></details>'''
         actions+='</div>'
         recent_rows.append([esc(r['sold_at']),esc(r['receipt_no']),esc(r['customer']),esc(r['customer_type']+' · '+r['sale_type']),money(r['total']),esc(r['user_name']),actions])
     recent=html_table(['Date & Time','Receipt','Customer','Type','Total','Recorded By','Actions'],recent_rows)
@@ -3960,6 +3995,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/record-change':
                 if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and form.get('entity')=='sale' and form.get('action')=='delete'): raise PermissionError('Administrator permission required. Management may delete sales only.')
                 admin_record_change(u,form)
+                if form.get('entity')=='sale' and form.get('action')=='delete' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
+                    core.send_json(self,{'ok':True,'message':'Sale successfully deleted.','record_id':int(form.get('record_id') or 0)})
+                    return
                 add_flash(session_token(self),'Record updated. The change reason was recorded in the Audit Log.','success')
                 target={'sale':'/sales','purchase':'/purchases','expense':'/expenses'}.get(form.get('entity'),'/' )
                 return redirect(self,target)
