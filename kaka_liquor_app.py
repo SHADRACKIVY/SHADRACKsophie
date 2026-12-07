@@ -1392,7 +1392,9 @@ window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRe
     if(button){button.disabled=true;button.dataset.originalText=button.textContent;button.textContent='DELETING…';}
     try{
       const response=await fetch(form.action,{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json'}});
-      const result=await response.json();
+      const responseText=await response.text();
+      let result;
+      try{result=JSON.parse(responseText);}catch(parseError){throw new Error('The server returned an unexpected response. Your sale was not confirmed as deleted. Please sign in again and retry.');}
       if(!response.ok || !result.ok) throw new Error(result.message||'Sale deletion failed. Please try again.');
       const row=form.closest('tr');
       if(row) row.remove();
@@ -3695,6 +3697,8 @@ class Handler(BaseHTTPRequestHandler):
             u=require_user(self)
             if not check_csrf(self, form):
                 if path == '/customers/credit-payment': return send_json(self, {'error':'Invalid form token. Please refresh the page and try again.'},400)
+                if path == '/admin/record-change' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
+                    return send_json(self, {'ok':False,'message':'Your security token has expired. Reload the page and sign in again before deleting.'},400)
                 return send_html(self, error_page('Invalid form token. Please refresh and try again.',400),400)
             if path=='/financials':
                 try:
