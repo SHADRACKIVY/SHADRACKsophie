@@ -1385,7 +1385,7 @@ window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRe
     recent_rows=[]
     for r in rows:
         actions=f'<div class="inline-actions"><a class="btn" href="/sales/receipt?receipt={quote(r["receipt_no"])}">OPEN INVOICE / VIEW</a><a class="btn" href="/sales/export?receipt={quote(r["receipt_no"])}&format=pdf">PDF</a><a class="btn" href="/sales/export?receipt={quote(r["receipt_no"])}&format=xlsx">EXCEL</a>'
-        if role_name(u)=='ADMIN':
+        if role_name(u) in ('ADMIN','MANAGEMENT'):
             actions+=f'''<details><summary class="btn danger">DELETE SALE</summary><form method="post" action="/admin/record-change" class="card" style="min-width:220px;margin-top:8px" onsubmit="return confirm('This permanently removes the recorded sale and its payment/credit allocations, and returns the sold quantities to branch stock. Confirm the goods were physically returned and any cash/M-Pesa refund was handled separately. Continue?')">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="entity" value="sale"><input type="hidden" name="action" value="delete"><input type="hidden" name="record_id" value="{int(r['sale_id'])}"><label>Reason for deletion (required)</label><textarea name="reason" required minlength="5" placeholder="Explain why this sale is being cancelled"></textarea><button class="btn danger" type="submit">CONFIRM DELETE</button></form></details>'''
         actions+='</div>'
         recent_rows.append([esc(r['sold_at']),esc(r['receipt_no']),esc(r['customer']),esc(r['customer_type']+' · '+r['sale_type']),money(r['total']),esc(r['user_name']),actions])
@@ -3243,7 +3243,7 @@ def financials_post(handler,u,form):
 
 def admin_record_change(u, form):
     entity=(form.get('entity') or '').strip().lower(); action=(form.get('action') or '').strip().lower(); reason=(form.get('reason') or '').strip()
-    if role_name(u)!='ADMIN' and not (entity=='purchase' and action=='edit' and role_name(u)=='MANAGEMENT'): raise PermissionError('Administrator or Management purchase-edit permission required.')
+    if role_name(u)!='ADMIN' and not ((entity=='purchase' and action=='edit' and role_name(u)=='MANAGEMENT') or (entity=='sale' and action=='delete' and role_name(u)=='MANAGEMENT')): raise PermissionError('Administrator permission required, except Management may edit purchases and delete sales.')
     if len(reason)<5: raise ValueError('A clear reason of at least 5 characters is required for every edit or deletion.')
     rid=int(form.get('record_id','0') or 0)
     if rid<=0: raise ValueError('Record identifier is invalid.')
@@ -3315,7 +3315,7 @@ def admin_record_change(u, form):
                         c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],line['product_id'],'ADMIN_SALE_REVERSAL',float(line['qty']),before,after,float(bs['avg_cost'] or 0),'DELETE '+row['receipt_no'],branch_id))
                     else:
                         raise ValueError('The branch stock record for this sale is missing; reconcile the branch stock before deleting the sale.')
-                c.execute('UPDATE mpesa_stk_requests SET sale_id=NULL WHERE sale_id=?',(rid,)); c.execute('DELETE FROM credit_payments WHERE credit_id IN (SELECT id FROM credit_accounts WHERE sale_id=?)',(rid,)); c.execute('DELETE FROM credit_accounts WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sale_payments WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sale_lines WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sales WHERE id=?',(rid,)); core.db.audit(c,u,'ADMIN_DELETE','SALE',rid,f'receipt={row["receipt_no"]}; amount={row["total"]:.2f}; reason={reason}; sold units returned to stock; payment/credit allocations removed')
+                c.execute('UPDATE mpesa_stk_requests SET sale_id=NULL WHERE sale_id=?',(rid,)); c.execute('UPDATE mpesa_transactions SET matched_sale_payment_id=NULL,status=CASE WHEN status="MATCHED" THEN "UNMATCHED" ELSE status END WHERE matched_sale_payment_id IN (SELECT id FROM sale_payments WHERE sale_id=?)',(rid,)); c.execute('DELETE FROM credit_payments WHERE credit_id IN (SELECT id FROM credit_accounts WHERE sale_id=?)',(rid,)); c.execute('DELETE FROM credit_accounts WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sale_payments WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sale_lines WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sales WHERE id=?',(rid,)); core.db.audit(c,u,'ADMIN_DELETE','SALE',rid,f'receipt={row["receipt_no"]}; amount={row["total"]:.2f}; reason={reason}; sold units returned to stock; payment/credit allocations removed')
             else: raise ValueError('Unknown sale action.')
         else: raise ValueError('Unsupported record type.')
         c.commit()
@@ -3958,7 +3958,7 @@ class Handler(BaseHTTPRequestHandler):
                     return redirect(self,'/settings')
                 except Exception as e: return send_html(self,settings_page(u,str(e)),400)
             if path=='/admin/record-change':
-                if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
+                if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and form.get('entity')=='sale' and form.get('action')=='delete'): raise PermissionError('Administrator permission required. Management may delete sales only.')
                 admin_record_change(u,form)
                 add_flash(session_token(self),'Record updated. The change reason was recorded in the Audit Log.','success')
                 target={'sale':'/sales','purchase':'/purchases','expense':'/expenses'}.get(form.get('entity'),'/' )
