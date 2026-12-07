@@ -3703,8 +3703,8 @@ class Handler(BaseHTTPRequestHandler):
             u=require_user(self)
             if not check_csrf(self, form):
                 if path == '/customers/credit-payment': return send_json(self, {'error':'Invalid form token. Please refresh the page and try again.'},400)
-                if path == '/admin/record-change' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
-                    return send_json(self, {'ok':False,'message':'Your security token has expired. Reload the page and sign in again before deleting.'},400)
+                if path == '/admin/record-change':
+                    return send_json(self, {'ok':False,'message':'Your security token has expired or this session is no longer valid. Reload the Sales page, sign in if prompted, and retry the deletion.'},400)
                 return send_html(self, error_page('Invalid form token. Please refresh and try again.',400),400)
             if path=='/financials':
                 try:
@@ -4005,8 +4005,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/admin/record-change':
                 if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and form.get('entity')=='sale' and form.get('action')=='delete'): raise PermissionError('Administrator permission required. Management may delete sales only.')
                 admin_record_change(u,form)
-                if form.get('entity')=='sale' and form.get('action')=='delete' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
-                    core.send_json(self,{'ok':True,'message':'Sale successfully deleted.','record_id':int(form.get('record_id') or 0)})
+                if form.get('entity')=='sale' and form.get('action')=='delete':
+                    send_json(self,{'ok':True,'message':'Sale successfully deleted.','record_id':int(form.get('record_id') or 0)})
                     return
                 add_flash(session_token(self),'Record updated. The change reason was recorded in the Audit Log.','success')
                 target={'sale':'/sales','purchase':'/purchases','expense':'/expenses'}.get(form.get('entity'),'/' )
@@ -4014,12 +4014,13 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/reports': return self.reports_post(u,form)
             return send_html(self,error_page('Not found',404),404)
         except PermissionError as e:
-            if path=='/admin/record-change' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
-                core.send_json(self,{'ok':False,'message':str(e)},403); return
+            if path=='/admin/record-change':
+                send_json(self,{'ok':False,'message':str(e)},403); return
             return send_html(self,error_page(str(e),403),403)
         except Exception as e:
-            if path=='/admin/record-change' and self.headers.get('X-Requested-With')=='XMLHttpRequest':
-                core.send_json(self,{'ok':False,'message':str(e)},400); return
+            if path=='/admin/record-change':
+                print(f'[MONTEZ SALE DELETE] {type(e).__name__}: {e}', flush=True)
+                send_json(self,{'ok':False,'message':str(e)},400); return
             return send_html(self,error_page(str(e),500),500)
     def login_post(self, form):
         username=form.get('username','').strip(); password=form.get('password','')
