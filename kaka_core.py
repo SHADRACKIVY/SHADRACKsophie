@@ -454,11 +454,19 @@ def user_from(h, touch=True):
 
 def role_name(u):
     if not u: return ''
-    # ADMIN is the application-wide superuser. A legacy or stale access_role
-    # must never downgrade an account whose base role is ADMIN.
-    roles={str(u.get('role') or '').upper(),str(u.get('access_role') or '').upper()}
-    if 'ADMIN' in roles: return 'ADMIN'
-    return str(u.get('access_role') or u.get('role') or 'SALES').upper()
+    # Canonicalize legacy role labels consistently across page rendering and
+    # POST authorization. Historical user rows may contain padded labels or
+    # the older MANAGER spelling; these must not silently lose Management access.
+    roles={str(u.get('role') or '').strip().upper(),
+           str(u.get('access_role') or '').strip().upper()}
+    if 'ADMIN' in roles:
+        return 'ADMIN'
+    selected=str(u.get('access_role') or u.get('role') or 'SALES').strip().upper()
+    if selected in ('MANAGER','MANAGEMENT USER','MANAGEMENT STAFF'):
+        return 'MANAGEMENT'
+    if selected in ('SALES PERSON','SALESPERSON','CASHIER'):
+        return 'SALES'
+    return selected
 
 def role_permissions(role):
     c=db.c(); rows=c.execute('SELECT key,enabled FROM role_permissions WHERE role=?',(role,)).fetchall(); c.close(); return {r['key']:bool(r['enabled']) for r in rows}
