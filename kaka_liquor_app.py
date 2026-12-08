@@ -4099,7 +4099,7 @@ class Handler(BaseHTTPRequestHandler):
             return send_html(self,error_page('Not found',404),404)
         except PermissionError as e:
             if path=='/admin/record-change':
-                print(f'[MONTEZ RECORD CHANGE DENIED] user_id={int(u.get("id") or 0) if "u" in locals() and u else 0} role={role_name(u)!r if "u" in locals() and u else ""} message={str(e)!r}', flush=True)
+                print(f'[MONTEZ RECORD CHANGE DENIED] user_id={int(u.get("id") or 0) if "u" in locals() and u else 0} role={(role_name(u) if "u" in locals() and u else "")!r} message={str(e)!r}', flush=True)
                 send_json(self,{'ok':False,'message':str(e)},403); return
             return send_html(self,error_page(str(e),403),403)
         except Exception as e:
