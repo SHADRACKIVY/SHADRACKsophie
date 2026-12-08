@@ -8,7 +8,7 @@ from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http import cookies
-from urllib.parse import urlparse, parse_qs, quote, urlencode
+from urllib.parse import urlparse, parse_qs, quote, urlencode, unquote
 from urllib import request as urlrequest, error as urlerror
 
 # Keep the database outside the app folder so upgrades do not erase data.
@@ -68,7 +68,9 @@ def now():
 
 
 def role_name(u):
-    return str(u.get('access_role') or u.get('role') or 'SALES').upper() if u else ''
+    # Use the core resolver so a legacy access_role cannot downgrade
+    # an Administrator whose base role is ADMIN.
+    return core.role_name(u) if u else ''
 
 def period_from_query(q):
     q = q or {}
@@ -197,17 +199,15 @@ def check_csrf(handler, form):
     expected = CSRF.get(token, '')
     if expected and secrets.compare_digest(expected, form.get('csrf', '')):
         return True
-    # Historical-sale deletion is an authenticated, same-origin AJAX action.
-    # A same-origin check is a safe recovery path when the in-memory CSRF map
-    # was refreshed independently (for example after a worker restart).
-    # require_user() runs before this check, and the dedicated header prevents
-    # ordinary cross-site form posts from using this exception.
-    if (urlparse(handler.path).path == '/admin/record-change'
-            and str(form.get('entity', '')).lower() == 'sale'
-            and str(form.get('action', '')).lower() == 'delete'
+    # Normalize old form.action-shadowing URLs before applying the narrowly
+    # scoped same-origin recovery for authenticated historical-sale deletion.
+    request_path = unquote(urlparse(handler.path).path)
+    if request_path.strip('/').lower() in ('[object htmlinputelement]', '[object htmlformelement]'):
+        request_path = '/admin/record-change'
+    if (request_path == '/admin/record-change'
+            and str(form.get('entity', '')).strip().lower() == 'sale'
+            and str(form.get('action', '')).strip().lower() == 'delete'
             and same_origin_request(handler)):
-        # require_user() has already authenticated the session. The exact
-        # same-origin check avoids dependence on headers in cached PWA scripts.
         return True
     return False
 
@@ -218,9 +218,7 @@ def session_token(handler):
 
 
 def same_origin_request(handler):
-    """Allow same-origin authenticated AJAX requests when legacy CSRF state is missing.
-    This supports deployments where the in-memory CSRF map is reset independently.
-    """
+    """Validate browser same-origin metadata for the CSRF recovery path."""
     host = (handler.headers.get('Host') or '').strip().lower()
     origin = (handler.headers.get('Origin') or '').strip()
     referer = (handler.headers.get('Referer') or '').strip()
@@ -231,9 +229,10 @@ def same_origin_request(handler):
         if referer:
             parsed = urlparse(referer)
             return bool(host and parsed.netloc.lower() == host and parsed.scheme in ('http', 'https'))
+        # Fetch Metadata is sent by modern browsers, including installed PWAs.
+        return bool(host and (handler.headers.get('Sec-Fetch-Site') or '').strip().lower() == 'same-origin')
     except Exception:
         return False
-    return False
 
 
 def session_user(handler, touch=True):
@@ -3360,16 +3359,61 @@ def admin_record_change(u, form):
                 if sale_type not in ('RETAIL','WHOLESALE'): raise ValueError('Sale channel must be RETAIL or WHOLESALE.')
                 c.execute('UPDATE sales SET sold_at=?,sale_type=? WHERE id=?',(sold_at+':00',sale_type,rid)); core.db.audit(c,u,'ADMIN_EDIT','SALE',rid,f'receipt={row["receipt_no"]}; reason={reason}; before_date={row["sold_at"]}; after_date={sold_at}; before_channel={row["sale_type"]}; after_channel={sale_type}; amount and payments unchanged')
             elif action=='delete':
-                lines=c.execute('SELECT product_id,qty FROM sale_lines WHERE sale_id=?',(rid,)).fetchall()
-                for line in lines:
-                    branch_id=int(row['branch_id'] or 0)
-                    bs=c.execute('SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?',(branch_id,line['product_id'])).fetchone()
-                    if bs:
-                        before=float(bs['qty']); after=before+float(line['qty']); c.execute('UPDATE branch_stock SET qty=?,updated_at=? WHERE branch_id=? AND product_id=?',(after,ts,branch_id,line['product_id']))
-                        c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],line['product_id'],'ADMIN_SALE_REVERSAL',float(line['qty']),before,after,float(bs['avg_cost'] or 0),'DELETE '+row['receipt_no'],branch_id))
+                # Restore stock using the historical unit cost saved on each sale line.
+                # All operations below remain in this single transaction: on any error,
+                # neither the sale nor any linked record is partially removed.
+                branch_id=int(row['branch_id'] or 0)
+                if branch_id<=0:
+                    raise ValueError('This sale has no valid branch attribution. Correct the branch record before deleting it.')
+                sale_lines=c.execute('SELECT product_id,qty,unit_cost FROM sale_lines WHERE sale_id=? ORDER BY id',(rid,)).fetchall()
+                if not sale_lines:
+                    raise ValueError('This sale has no recorded product lines. Reconcile the invoice before deleting it.')
+                grouped={}
+                for line in sale_lines:
+                    product_id=int(line['product_id'])
+                    qty=float(line['qty'] or 0)
+                    if qty<=0:
+                        raise ValueError('A sale line has an invalid quantity. Reconcile the invoice before deleting it.')
+                    item=grouped.setdefault(product_id,{'qty':0.0,'cost_lines':[]})
+                    item['qty']+=qty
+                    item['cost_lines'].append((qty,float(line['unit_cost'] or 0)))
+                restored=[]
+                for product_id,item in grouped.items():
+                    bs=c.execute('SELECT qty,avg_cost FROM branch_stock WHERE branch_id=? AND product_id=?',(branch_id,product_id)).fetchone()
+                    if not bs:
+                        raise ValueError('The branch stock record for a product in this sale is missing; reconcile branch stock before deleting the sale.')
+                    before=float(bs['qty'] or 0)
+                    current_avg=float(bs['avg_cost'] or 0)
+                    if before < -0.009:
+                        raise ValueError('Branch stock is already negative for a product in this sale. Reconcile stock before deleting the sale.')
+                    qty_returned=float(item['qty'])
+                    returned_value=sum(q*(unit_cost if unit_cost>0 else current_avg) for q,unit_cost in item['cost_lines'])
+                    after=before+qty_returned
+                    if after<=0:
+                        new_avg=0.0
                     else:
-                        raise ValueError('The branch stock record for this sale is missing; reconcile the branch stock before deleting the sale.')
-                c.execute('UPDATE mpesa_stk_requests SET sale_id=NULL WHERE sale_id=?',(rid,)); c.execute('UPDATE mpesa_transactions SET matched_sale_payment_id=NULL,status=CASE WHEN status="MATCHED" THEN "UNMATCHED" ELSE status END WHERE matched_sale_payment_id IN (SELECT id FROM sale_payments WHERE sale_id=?)',(rid,)); c.execute('DELETE FROM credit_payments WHERE credit_id IN (SELECT id FROM credit_accounts WHERE sale_id=?)',(rid,)); c.execute('DELETE FROM credit_accounts WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sale_payments WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sale_lines WHERE sale_id=?',(rid,)); c.execute('DELETE FROM sales WHERE id=?',(rid,)); core.db.audit(c,u,'ADMIN_DELETE','SALE',rid,f'receipt={row["receipt_no"]}; amount={row["total"]:.2f}; reason={reason}; sold units returned to stock; payment/credit allocations removed')
+                        new_avg=((before*current_avg)+returned_value)/after
+                    restored_unit_cost=(returned_value/qty_returned) if qty_returned>0 else current_avg
+                    c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(after,new_avg,ts,branch_id,product_id))
+                    c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],product_id,'ADMIN_SALE_REVERSAL',qty_returned,before,after,restored_unit_cost,'DELETE '+row['receipt_no'],branch_id))
+                    restored.append(f'{product_id}:{qty_returned:g}')
+                # Detach non-sale payment evidence before deleting the sale. M-Pesa
+                # transactions remain in the external reconciliation ledger as UNMATCHED;
+                # the actual sale/payment allocations no longer exist.
+                c.execute('UPDATE mpesa_stk_requests SET sale_id=NULL WHERE sale_id=?',(rid,))
+                c.execute('UPDATE pending_payment_batches SET created_sale_id=NULL,updated_at=? WHERE created_sale_id=?',(ts,rid))
+                mpesa_unmatched=c.execute('UPDATE mpesa_transactions SET matched_sale_payment_id=NULL,status="UNMATCHED" WHERE matched_sale_payment_id IN (SELECT id FROM sale_payments WHERE sale_id=?)',(rid,)).rowcount
+                credit_payment_count=c.execute('DELETE FROM credit_payments WHERE credit_id IN (SELECT id FROM credit_accounts WHERE sale_id=?)',(rid,)).rowcount
+                credit_count=c.execute('DELETE FROM credit_accounts WHERE sale_id=?',(rid,)).rowcount
+                payment_count=c.execute('DELETE FROM sale_payments WHERE sale_id=?',(rid,)).rowcount
+                line_count=c.execute('DELETE FROM sale_lines WHERE sale_id=?',(rid,)).rowcount
+                # Remove the original SALE stock-movement rows; retain only the
+                # explicit reversal movement and immutable audit evidence.
+                sale_movement_count=c.execute('DELETE FROM stock_movements WHERE movement_type="SALE" AND reference=?',(row['receipt_no'],)).rowcount
+                deleted=c.execute('DELETE FROM sales WHERE id=?',(rid,))
+                if deleted.rowcount!=1 or c.execute('SELECT 1 FROM sales WHERE id=?',(rid,)).fetchone():
+                    raise RuntimeError('The sale row was not physically removed. The transaction has been rolled back.')
+                core.db.audit(c,u,'ADMIN_DELETE','SALE',rid,f'receipt={row["receipt_no"]}; amount={row["total"]:.2f}; reason={reason}; permanently removed from sales; sale_lines_deleted={line_count}; sale_payments_deleted={payment_count}; credit_accounts_deleted={credit_count}; credit_payments_deleted={credit_payment_count}; sale_stock_movements_removed={sale_movement_count}; stock_restored={",".join(restored)}; mpesa_transactions_unmatched={mpesa_unmatched}; M-Pesa callback and payment-batch evidence detached')
             else: raise ValueError('Unknown sale action.')
         else: raise ValueError('Unsupported record type.')
         c.commit()
@@ -3708,10 +3752,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global CURRENT_HANDLER
         CURRENT_HANDLER=self
-        path=urlparse(self.path).path
-        # Compatibility for stale browser/PWA JavaScript that submits to the
-        # stringified form.action property instead of the form action URL.
-        if path.replace('%20',' ').lower() == '/[object htmlinputelement]':
+        path=unquote(urlparse(self.path).path)
+        # Compatibility for stale browser/PWA JavaScript where a named
+        # control shadows form.action and the browser submits to its object name.
+        if path.strip('/').lower() in ('[object htmlinputelement]', '[object htmlformelement]'):
             path='/admin/record-change'
         form=parse_form(self)
         try:
