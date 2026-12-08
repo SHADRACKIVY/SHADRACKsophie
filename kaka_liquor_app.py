@@ -168,9 +168,15 @@ def page_link(label, href, active=''):
 
 def parse_form(handler):
     n = int(handler.headers.get('Content-Length', '0') or 0)
+    content_type = (handler.headers.get('Content-Type') or '').lower()
+    if 'multipart/form-data' in content_type:
+        # AJAX sale deletion submits FormData(form), which is multipart.
+        # Parse the multipart fields (including csrf/entity/action/record_id)
+        # instead of treating the entire MIME body as a URL-encoded query string.
+        fields, upload = parse_multipart_form(handler)
+        return fields
     raw = handler.rfile.read(n).decode('utf-8', 'replace') if n else ''
-    d = {k: vals[-1] for k, vals in parse_qs(raw, keep_blank_values=True).items()}
-    return d
+    return {k: vals[-1] for k, vals in parse_qs(raw, keep_blank_values=True).items()}
 
 
 def parse_multipart_form(handler):
