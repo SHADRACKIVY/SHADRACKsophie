@@ -4700,9 +4700,16 @@ def do_POST(self):
         if path=='/admin/record-change':
             entity=(form.get('entity') or '').strip().lower()
             action=(form.get('action') or '').strip().lower()
-            if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and entity=='purchase' and action=='edit'):
+            is_management_sale_delete = (role_name(u)=='MANAGEMENT' and entity=='sale' and action=='delete')
+            is_management_purchase_edit = (role_name(u)=='MANAGEMENT' and entity=='purchase' and action=='edit')
+            if role_name(u)!='ADMIN' and not (is_management_purchase_edit or is_management_sale_delete):
+                print(f'[MONTEZ RECORD CHANGE DENIED] user_id={int(u.get("id") or 0)} role={role_name(u)!r} entity={entity!r} action={action!r}', flush=True)
                 raise PermissionError('Administrator permission required for this record change.')
+            print(f'[MONTEZ RECORD CHANGE ALLOWED] user_id={int(u.get("id") or 0)} role={role_name(u)!r} entity={entity!r} action={action!r}', flush=True)
             admin_record_change(u,form)
+            if entity=='sale' and action=='delete':
+                send_json(self,{'ok':True,'message':'Sale successfully deleted.','record_id':int(form.get('record_id') or 0)})
+                return
             add_flash(session_token(self),'Record updated. The change reason was recorded in the Audit Log.','success')
             target={'sale':'/reports','purchase':'/purchases','expense':'/expenses'}.get(form.get('entity'),'/' )
             return redirect(self,target)
