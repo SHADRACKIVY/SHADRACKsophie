@@ -1416,7 +1416,7 @@ window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRe
       const response=await fetch(deleteUrl,{method:'POST',body:new FormData(form),credentials:'same-origin',cache:'no-store',headers:{'X-Requested-With':'XMLHttpRequest','X-MONTEZ-DELETE-SALE':'1','Accept':'application/json'}});
       const responseText=await response.text();
       let result;
-      try{result=JSON.parse(responseText);}catch(parseError){throw new Error('The server returned an unexpected response. Your sale was not confirmed as deleted. Please sign in again and retry.');}
+      try{result=JSON.parse(responseText);}catch(parseError){var detail=responseText.replace(/<[^>]*>/g,' ').replace(/\\s+/g,' ').trim().slice(0,180);throw new Error('Deletion request returned HTTP '+response.status+' but not JSON.'+(detail?' Server response: '+detail:''));}
       if(!response.ok || !result.ok) throw new Error(result.message||'Sale deletion failed. Please try again.');
       const row=form.closest('tr');
       if(row) row.remove();
@@ -3764,10 +3764,21 @@ class Handler(BaseHTTPRequestHandler):
         if path.strip('/').lower() in ('[object htmlinputelement]', '[object htmlformelement]'):
             path='/admin/record-change'
         form=parse_form(self)
+        # The AJAX sale-delete control sends an explicit intent header. Normalize
+        # the operation from that dedicated endpoint signal, rather than relying
+        # on HTML controls named 'entity'/'action' surviving browser FormData quirks.
+        delete_intent = (path == '/admin/record-change' and
+                         (self.headers.get('X-MONTEZ-DELETE-SALE') or '').strip() == '1')
+        if delete_intent:
+            form['entity'] = 'sale'
+            form['action'] = 'delete'
         try:
             if path=='/login': return self.login_post(form)
             u=require_user(self)
-            if not check_csrf(self, form):
+            csrf_valid = check_csrf(self, form)
+            if not csrf_valid:
+                if path == '/admin/record-change':
+                    print(f'[MONTEZ RECORD CHANGE CSRF BLOCK] session={bool(session_token(self))} entity={str(form.get("entity") or "")!r} action={str(form.get("action") or "")!r} origin_ok={same_origin_request(self)}', flush=True)
                 if path == '/customers/credit-payment': return send_json(self, {'error':'Invalid form token. Please refresh the page and try again.'},400)
                 if path == '/admin/record-change':
                     return send_json(self, {'ok':False,'message':'Your security token has expired or this session is no longer valid. Reload the Sales page, sign in if prompted, and retry the deletion.'},400)
@@ -4069,9 +4080,16 @@ class Handler(BaseHTTPRequestHandler):
                     return redirect(self,'/settings')
                 except Exception as e: return send_html(self,settings_page(u,str(e)),400)
             if path=='/admin/record-change':
-                if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and form.get('entity')=='sale' and form.get('action')=='delete'): raise PermissionError('Administrator permission required. Management may delete sales only.')
+                record_entity = str(form.get('entity') or '').strip().lower()
+                record_action = str(form.get('action') or '').strip().lower()
+                is_sale_delete = (record_entity == 'sale' and record_action == 'delete')
+                print(f'[MONTEZ RECORD CHANGE] user_id={int(u.get("id") or 0)} role={role_name(u)!r} entity={record_entity!r} action={record_action!r} record_id={str(form.get("record_id") or "")!r} delete_header={delete_intent}', flush=True)
+                if role_name(u)!='ADMIN' and not (role_name(u)=='MANAGEMENT' and is_sale_delete): raise PermissionError('Administrator permission required. Management may delete sales only.')
+                if is_sale_delete:
+                    form['entity'] = 'sale'
+                    form['action'] = 'delete'
                 admin_record_change(u,form)
-                if form.get('entity')=='sale' and form.get('action')=='delete':
+                if is_sale_delete:
                     send_json(self,{'ok':True,'message':'Sale successfully deleted.','record_id':int(form.get('record_id') or 0)})
                     return
                 add_flash(session_token(self),'Record updated. The change reason was recorded in the Audit Log.','success')
@@ -4081,6 +4099,7 @@ class Handler(BaseHTTPRequestHandler):
             return send_html(self,error_page('Not found',404),404)
         except PermissionError as e:
             if path=='/admin/record-change':
+                print(f'[MONTEZ RECORD CHANGE DENIED] user_id={int(u.get("id") or 0) if "u" in locals() and u else 0} role={role_name(u)!r if "u" in locals() and u else ""} message={str(e)!r}', flush=True)
                 send_json(self,{'ok':False,'message':str(e)},403); return
             return send_html(self,error_page(str(e),403),403)
         except Exception as e:
