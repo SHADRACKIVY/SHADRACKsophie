@@ -3386,10 +3386,11 @@ def admin_record_change(u, form):
                 restored=[]
                 for product_id,item in grouped.items():
                     bs=c.execute('SELECT qty,avg_cost FROM branch_stock WHERE branch_id=? AND product_id=?',(branch_id,product_id)).fetchone()
-                    if not bs:
-                        raise ValueError('The branch stock record for a product in this sale is missing; reconcile branch stock before deleting the sale.')
-                    before=float(bs['qty'] or 0)
-                    current_avg=float(bs['avg_cost'] or 0)
+                    # A missing branch/product balance must not cause a sale to be
+                    # deleted without restoring its units. Recreate the balance row
+                    # from the sale's historical quantities and unit costs.
+                    before=float(bs['qty'] or 0) if bs else 0.0
+                    current_avg=float(bs['avg_cost'] or 0) if bs else 0.0
                     if before < -0.009:
                         raise ValueError('Branch stock is already negative for a product in this sale. Reconcile stock before deleting the sale.')
                     qty_returned=float(item['qty'])
@@ -3400,7 +3401,10 @@ def admin_record_change(u, form):
                     else:
                         new_avg=((before*current_avg)+returned_value)/after
                     restored_unit_cost=(returned_value/qty_returned) if qty_returned>0 else current_avg
-                    c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(after,new_avg,ts,branch_id,product_id))
+                    if bs:
+                        c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(after,new_avg,ts,branch_id,product_id))
+                    else:
+                        c.execute('INSERT INTO branch_stock(branch_id,product_id,qty,avg_cost,updated_at) VALUES(?,?,?,?,?)',(branch_id,product_id,after,new_avg,ts))
                     c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],product_id,'ADMIN_SALE_REVERSAL',qty_returned,before,after,restored_unit_cost,'DELETE '+row['receipt_no'],branch_id))
                     restored.append(f'{product_id}:{qty_returned:g}')
                 # Detach non-sale payment evidence before deleting the sale. M-Pesa
