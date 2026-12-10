@@ -182,3 +182,37 @@ jobs:
           assert len(re.findall(rb"/Type /Page\b",pdf)) >= 2
           print("PASS: Settings, permissions, backup integrity, M-Pesa reconciliation, professional Excel exports and multipage PDF reports.")
           PY
+      - name: POS cash duplicate-submit idempotency test
+        env:
+          KAKA_DATA_DIR: /tmp/montez-pos-idempotency-test
+          KAKA_INITIAL_ADMIN_PASSWORD: Test-Only-Strong-Password-2026
+        run: |
+          python - <<'PY'
+          import os, shutil
+          shutil.rmtree(os.environ["KAKA_DATA_DIR"], ignore_errors=True)
+          import kaka_core as core
+          c=core.db.c()
+          ts=core.now_str()
+          branch=c.execute("INSERT INTO branches(name,code,created_at,updated_at) VALUES(?,?,?,?)",("POS Idempotency Branch","POS-IDEM",ts,ts)).lastrowid
+          product=c.execute("INSERT INTO products(sku,name,category,unit,sell_price,wholesale_price,avg_cost,stock_qty,reorder_level,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",("POS-IDEM-001","POS Idempotency Product","Test","bottle",100,90,60,0,2,1,ts,ts)).lastrowid
+          user_id=c.execute("INSERT INTO users(username,full_name,password_hash,role,access_role,active,created_at,updated_at,branch_id) VALUES(?,?,?,?,?,?,?,?,?)",("posidem","POS Idempotency User",core.sha("test-password"),"SALES","SALES",1,ts,ts,branch)).lastrowid
+          c.execute("INSERT INTO branch_stock(branch_id,product_id,qty,avg_cost,buy_price,sell_price,wholesale_price,reorder_level,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",(branch,product,20,60,60,100,90,2,ts))
+          c.commit(); c.close()
+          user={"id":user_id,"username":"posidem","full_name":"POS Idempotency User","access_role":"SALES","role":"SALES","branch_id":branch}
+          payload={"cart":[{"product_id":product,"qty":5}],"payments":[{"amount":500,"payment_method":"CASH","mpesa_code":""}],"customer":{},"sale_type":"RETAIL","branch_id":branch,"idempotency_key":"ci-pos-cash-replay-001"}
+          first=core.create_sale(user,payload)
+          replay=core.create_sale(user,payload)
+          c=core.db.c()
+          count=c.execute("SELECT COUNT(*) FROM sales WHERE user_id=? AND idempotency_key=?",(user_id,"ci-pos-cash-replay-001")).fetchone()[0]
+          stock=c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",(branch,product)).fetchone()["qty"]
+          payment_count=c.execute("SELECT COUNT(*) FROM sale_payments WHERE sale_id=?",(first["sale_id"],)).fetchone()[0]
+          movement_count=c.execute("SELECT COUNT(*) FROM stock_movements WHERE branch_id=? AND product_id=? AND movement_type='SALE'",(branch,product)).fetchone()[0]
+          c.close()
+          assert first["sale_id"]==replay["sale_id"],(first,replay)
+          assert replay.get("idempotent_replay") is True,replay
+          assert count==1,count
+          assert stock==15,stock
+          assert payment_count==1,payment_count
+          assert movement_count==1,movement_count
+          print("PASS: Repeated POS cash submissions return one receipt and create one payment and stock movement.")
+          PY
