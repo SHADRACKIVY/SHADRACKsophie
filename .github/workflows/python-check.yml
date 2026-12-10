@@ -37,7 +37,14 @@ jobs:
           for bid, qty in ((b1,100),(b2,80)):
               c.execute("INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)", (ts,uid,p,"OPENING_STOCK",qty,0,qty,5,"TEST OPENING",bid))
           c.commit()
-          core.create_sale(user, {"cart":[{"product_id":p,"qty":10}],"payments":[{"amount":100,"payment_method":"CASH","mpesa_code":""}],"customer":{},"sale_type":"RETAIL","branch_id":b1})
+          idempotent_payload = {"cart":[{"product_id":p,"qty":10}],"payments":[{"amount":100,"payment_method":"CASH","mpesa_code":""}],"customer":{},"sale_type":"RETAIL","branch_id":b1,"idempotency_key":"ci-pos-double-submit-001"}
+          first_sale = core.create_sale(user, idempotent_payload)
+          replay_sale = core.create_sale(user, idempotent_payload)
+          assert first_sale["sale_id"] == replay_sale["sale_id"], (first_sale, replay_sale)
+          assert replay_sale.get("idempotent_replay") is True, replay_sale
+          c = core.db.c()
+          assert c.execute("SELECT COUNT(*) FROM sales WHERE user_id=? AND idempotency_key=?",(uid,"ci-pos-double-submit-001")).fetchone()[0] == 1
+          c.close()
           c = core.db.c()
           q1 = c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",(b1,p)).fetchone()["qty"]
           q2 = c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",(b2,p)).fetchone()["qty"]
