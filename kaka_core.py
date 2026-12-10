@@ -70,7 +70,7 @@ class DB:
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,full_name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('ADMIN','SALES')),access_role TEXT NOT NULL DEFAULT 'SALES',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,branch_id INTEGER REFERENCES branches(id),home_branch_id INTEGER REFERENCES branches(id));
         CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,product_no TEXT UNIQUE,sku TEXT UNIQUE NOT NULL,name TEXT UNIQUE NOT NULL,category TEXT NOT NULL,unit TEXT NOT NULL,sell_price REAL NOT NULL,wholesale_price REAL NOT NULL DEFAULT 0,avg_cost REAL NOT NULL DEFAULT 0,stock_qty REAL NOT NULL DEFAULT 0,reorder_level REAL NOT NULL DEFAULT 5,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY AUTOINCREMENT,customer_no TEXT UNIQUE NOT NULL,full_name TEXT NOT NULL,phone TEXT UNIQUE NOT NULL,id_no TEXT,address TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1);
-        CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY AUTOINCREMENT,receipt_no TEXT UNIQUE NOT NULL,sold_at TEXT NOT NULL,user_id INTEGER NOT NULL REFERENCES users(id),customer_id INTEGER REFERENCES customers(id),customer_type TEXT NOT NULL,total REAL NOT NULL,sale_type TEXT NOT NULL DEFAULT 'RETAIL',branch_id INTEGER REFERENCES branches(id));
+        CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY AUTOINCREMENT,receipt_no TEXT UNIQUE NOT NULL,sold_at TEXT NOT NULL,user_id INTEGER NOT NULL REFERENCES users(id),customer_id INTEGER REFERENCES customers(id),customer_type TEXT NOT NULL,total REAL NOT NULL,sale_type TEXT NOT NULL DEFAULT 'RETAIL',branch_id INTEGER REFERENCES branches(id),idempotency_key TEXT);
         CREATE TABLE IF NOT EXISTS sale_lines(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,product_id INTEGER NOT NULL REFERENCES products(id),qty REAL NOT NULL,unit_price REAL NOT NULL,unit_cost REAL NOT NULL DEFAULT 0,cogs_cost_source TEXT NOT NULL DEFAULT 'RECORDED');
         CREATE TABLE IF NOT EXISTS sale_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,amount REAL NOT NULL,payment_method TEXT NOT NULL CHECK(payment_method IN ('CASH','MPESA')),mpesa_code TEXT,paid_at TEXT NOT NULL,user_id INTEGER NOT NULL REFERENCES users(id));
         CREATE UNIQUE INDEX IF NOT EXISTS ux_sale_mpesa ON sale_payments(UPPER(mpesa_code)) WHERE mpesa_code IS NOT NULL AND mpesa_code<>'';
@@ -130,6 +130,9 @@ class DB:
         sales_cols={r['name'] for r in c.execute('PRAGMA table_info(sales)').fetchall()}
         if 'branch_id' not in sales_cols:
             c.execute('ALTER TABLE sales ADD COLUMN branch_id INTEGER REFERENCES branches(id)')
+        if 'idempotency_key' not in sales_cols:
+            c.execute('ALTER TABLE sales ADD COLUMN idempotency_key TEXT')
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_user_idempotency ON sales(user_id,idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key<>''")
         c.execute('UPDATE sales SET branch_id=(SELECT branch_id FROM users WHERE users.id=sales.user_id) WHERE branch_id IS NULL')
         customer_cols={r['name'] for r in c.execute('PRAGMA table_info(customers)').fetchall()}
         if 'branch_id' not in customer_cols: c.execute('ALTER TABLE customers ADD COLUMN branch_id INTEGER REFERENCES branches(id)')
@@ -572,11 +575,22 @@ def validate_payments(c, payments, total):
 
 def create_sale(u, data):
     cart=data.get('cart') or []; payments=data.get('payments') or []; customer=data.get('customer') or {}; credit=data.get('credit') or None; sale_type=str(data.get('sale_type','RETAIL') or 'RETAIL').upper()
+    idempotency_key=str(data.get('idempotency_key') or '').strip()
+    if len(idempotency_key)>128: raise ValueError('Sale request key is invalid.')
     if sale_type not in ('RETAIL','WHOLESALE'): raise ValueError('Sale type must be Retail or Wholesale.')
     if credit and str(get_setting('allow_credit_sales','YES')).upper()!='YES': raise ValueError('Credit sales are disabled in Administrator Settings.')
     if not cart: raise ValueError('Cart is empty.')
     c=db.c()
     try:
+        if idempotency_key:
+            # Serialize submissions sharing a browser-generated request key. A retry
+            # returns the committed receipt without touching stock or creating payments.
+            c.execute('BEGIN IMMEDIATE')
+            existing=c.execute('SELECT id,receipt_no,sold_at,total,customer_type FROM sales WHERE user_id=? AND idempotency_key=?',(int(u['id']),idempotency_key)).fetchone()
+            if existing:
+                saved_payments=[dict(r) for r in c.execute('SELECT amount,payment_method,mpesa_code FROM sale_payments WHERE sale_id=? ORDER BY id',(existing['id'],)).fetchall()]
+                c.commit()
+                return {'receipt_no':existing['receipt_no'],'total':float(existing['total']),'sold_at':existing['sold_at'],'sale_id':int(existing['id']),'customer_type':existing['customer_type'],'payments':saved_payments,'idempotent_replay':True}
         role=str(u.get('access_role') or u.get('role') or '').upper()
         branch_id=(data.get('branch_id') if role in ('ADMIN','MANAGEMENT') else u.get('branch_id'))
         if not branch_id: raise ValueError('Select an active branch before making a sale. Sales Person accounts must be assigned to a branch by Administrator.')
@@ -600,7 +614,8 @@ def create_sale(u, data):
         for pid,q in byprod.items():
             p=c.execute('SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?',(branch_id,pid)).fetchone()
             if not p or q>Decimal(str(p['qty'])): raise ValueError(f'Insufficient stock for product {pid} in this branch. Available {p["qty"] if p else 0}.')
-        c.execute('BEGIN')
+        if not idempotency_key:
+            c.execute('BEGIN')
         customer_id=None; ctype='WALK_IN'
         if customer.get('id'):
             cr=c.execute('SELECT * FROM customers WHERE id=? AND active=1',(int(customer['id']),)).fetchone()
@@ -649,7 +664,7 @@ def create_sale(u, data):
             dt.date.fromisoformat(credit['due_date']); payments=[]; ctype='CREDIT'; credit_payment_mode=True
         else:
             payments=validate_payments(c,payments,total)
-        cur=c.execute('INSERT INTO sales(receipt_no,sold_at,user_id,customer_id,customer_type,total,sale_type,branch_id) VALUES(?,?,?,?,?,?,?,?)',(receipt,ts,u['id'],customer_id,ctype,float(total),sale_type,branch_id)); sid=cur.lastrowid
+        cur=c.execute('INSERT INTO sales(receipt_no,sold_at,user_id,customer_id,customer_type,total,sale_type,branch_id,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)',(receipt,ts,u['id'],customer_id,ctype,float(total),sale_type,branch_id,idempotency_key or None)); sid=cur.lastrowid
         current={}
         for p,q,price in lines:
             before=current.get(p['id'],float(c.execute('SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?',(branch_id,p['id'])).fetchone()['qty'])); after=before-float(q); current[p['id']]=after
