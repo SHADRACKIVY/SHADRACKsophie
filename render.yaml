@@ -1,16 +1,21 @@
 services:
   - type: web
-    name: kaka-liquor
+    name: montez-liquor
     runtime: python
-    plan: free
+    plan: starter
+    region: frankfurt
     buildCommand: "python -m compileall -q ."
     startCommand: "python kaka_liquor_app.py"
     healthCheckPath: /health
+    disk:
+      name: montez-liquor-data
+      mountPath: /var/data
+      sizeGB: 10
     envVars:
       - key: MONTEZ_DATA_DIR
-        value: /tmp/kaka-liquor-data
+        value: /var/data
       - key: KAKA_DATA_DIR
-        value: /tmp/kaka-liquor-data
+        value: /var/data
       - key: MONTEZ_SECURE_COOKIE
         value: "1"
       - key: KAKA_SECURE_COOKIE
