@@ -26,14 +26,28 @@ import montez_offline_sync_server as montez_sync_server
 # The cloud deployment never enables this capture mode.
 if os.environ.get('MONTEZ_OFFLINE_MODE', '').strip() == '1':
     import montez_offline_sync
+    _montez_bootstrap_file = os.path.join(DATA_DIR, 'montez_bootstrap.json')
+    if os.path.isfile(_montez_bootstrap_file):
+        _montez_bootstrap_result = montez_offline_sync.import_bootstrap_file(
+            core.db, _montez_bootstrap_file
+        )
+        os.remove(_montez_bootstrap_file)
+        print(
+            '[MONTEZ OFFLINE] Branch data downloaded: '
+            + str(_montez_bootstrap_result.get('branch_name') or _montez_bootstrap_result['branch_code']),
+            flush=True,
+        )
     _montez_sync_identity = montez_offline_sync.initialize(
         core.db, os.environ.get('MONTEZ_BRANCH_CODE', '')
     )
+    montez_offline_sync.start_sync_worker(core.db)
     print(
-        '[MONTEZ OFFLINE] Branch outbox ready: '
+        '[MONTEZ OFFLINE] Local branch database ready: '
         + _montez_sync_identity['branch_code']
         + ' / device '
-        + _montez_sync_identity['device_id'],
+        + _montez_sync_identity['device_id']
+        + ' / cloud sync '
+        + ('configured' if _montez_sync_identity['cloud_configured'] else 'not configured'),
         flush=True,
     )
 
