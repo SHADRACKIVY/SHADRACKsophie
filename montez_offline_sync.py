@@ -237,7 +237,7 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
         ).fetchone()
         if already and already["cloud_token"]:
             raise ValueError("This device is already provisioned. Refusing to overwrite its local records.")
-        for protected_table in ("branches", "products", "customers", "sales", "purchases", "expenses", "stock_movements", "branch_stock"):
+        for protected_table in ("branches", "products", "customers", "suppliers", "sales", "purchases", "expenses", "stock_movements", "branch_stock"):
             existing_count = conn.execute(
                 f"SELECT COUNT(*) AS n FROM {_ident(protected_table)}"
             ).fetchone()["n"]
