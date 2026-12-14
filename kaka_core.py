@@ -847,10 +847,27 @@ def dashboard(branch_id=None):
 
 def live_monitoring(branch_id=None):
     c=db.c(); nowdt=now(); cutoff=(dt.datetime.now(dt.timezone.utc).timestamp()-int(float(get_setting('idle_timeout_minutes','60'))*60))
-    active_users=0
+    # Count distinct, valid user accounts online, not session tokens. One person
+    # may have multiple browser/device sessions; inactive or deleted accounts
+    # must never inflate the dashboard figure.
+    online_user_ids=set()
     for v in SESSIONS.values():
-        last=v.get('last_activity',0) if isinstance(v,dict) else 0
-        if last>=cutoff: active_users+=1
+        if not isinstance(v,dict):
+            continue
+        last=v.get('last_activity',0)
+        uid=v.get('uid')
+        if last>=cutoff and uid is not None:
+            online_user_ids.add(int(uid))
+    if online_user_ids:
+        placeholders=','.join('?' for _ in online_user_ids)
+        user_scope=' AND branch_id=?' if branch_id is not None else ''
+        user_args=tuple(sorted(online_user_ids)) + ((int(branch_id),) if branch_id is not None else ())
+        active_users=c.execute(
+            'SELECT COUNT(DISTINCT id) n FROM users WHERE active=1 AND id IN ('+placeholders+')'+user_scope,
+            user_args
+        ).fetchone()['n']
+    else:
+        active_users=0
     today=nowdt.strftime('%Y-%m-%d')
     scope=' AND branch_id=?' if branch_id is not None else ''
     args=(today,int(branch_id)) if branch_id is not None else (today,)
