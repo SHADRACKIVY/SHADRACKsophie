@@ -97,7 +97,49 @@ if ($syncState -ne "READY" -and !(Test-Path $bootstrapPath)) {
     Write-Host "FIRST-TIME ONLINE BRANCH CONNECTION" -ForegroundColor Cyan
     Write-Host "Use the exact branch code registered in MONTEZ. This computer will become the one offline device for that branch."
     $connectNow = Read-Host "Download the branch's products, prices, stock and records now? (Y/N)"
-    if ($connectNow -match '^(Y|YES)
+    if ($connectNow -match "^(Y|YES)$") {
+        $cloudUrl = Read-Host "Central MONTEZ HTTPS address [https://montez-liquor.vercel.app]"
+        if ([string]::IsNullOrWhiteSpace($cloudUrl)) { $cloudUrl = "https://montez-liquor.vercel.app" }
+        $cloudUrl = $cloudUrl.Trim().TrimEnd("/")
+        if ($cloudUrl -notmatch "^https://") {
+            throw "Use the secure https:// address of the central MONTEZ system."
+        }
+        $onlineUsername = Read-Host "Your active MONTEZ online username"
+        $onlineSecurePassword = Read-Host "Your active MONTEZ online password" -AsSecureString
+        $onlinePassword = Convert-SecureStringToPlainText $onlineSecurePassword
+        try {
+            $bootstrapRequest = @{
+                branch_code = $branchCode.ToUpperInvariant()
+                username = $onlineUsername
+                password = $onlinePassword
+                api_base_url = $cloudUrl
+            } | ConvertTo-Json -Compress
+            Write-Host "Connecting securely and downloading branch records..." -ForegroundColor Yellow
+            $bootstrapResponse = Invoke-RestMethod -Uri ($cloudUrl + "/api/offline/bootstrap") -Method Post -ContentType "application/json" -Body $bootstrapRequest -TimeoutSec 60
+            if (!$bootstrapResponse.device.token -or !$bootstrapResponse.branch.id -or !$bootstrapResponse.tables) {
+                throw "The central system returned an incomplete branch setup package."
+            }
+            $bootstrapJson = $bootstrapResponse | ConvertTo-Json -Depth 100 -Compress
+            [System.IO.File]::WriteAllText($bootstrapPath, $bootstrapJson, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "Branch data downloaded for $($bootstrapResponse.branch.name)." -ForegroundColor Green
+            Write-Host "The device credential will be stored in this Windows user profile."
+        }
+        catch {
+            Remove-Item $bootstrapPath -Force -ErrorAction SilentlyContinue
+            Write-Warning ("Branch setup could not be downloaded: " + $_.Exception.Message)
+            Write-Warning "MONTEZ can start locally, but do not use it for real trading until the correct branch data has been loaded."
+        }
+        finally {
+            $onlinePassword = $null
+            $bootstrapRequest = $null
+            $bootstrapJson = $null
+        }
+    }
+    else {
+        Write-Warning "No cloud branch data was downloaded. The local database may be empty and is not ready for real sales."
+    }
+}
+
 # The application refuses the built-in admin1234 password on first start.
 # Ask securely only while that default password is still present.
 $adminState = "REQUIRED"
