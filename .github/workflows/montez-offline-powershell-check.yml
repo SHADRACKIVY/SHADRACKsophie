@@ -6,6 +6,7 @@ on:
       - 'INSTALL_MONTEZ_OFFLINE.ps1'
       - 'INSTALL_MONTEZ_OFFLINE.cmd'
       - 'RUN_MONTEZ_OFFLINE.ps1'
+      - 'OFFLINE_BRANCH_SETUP.md'
       - '.github/workflows/montez-offline-powershell-check.yml'
   push:
     branches: [feature/montez-branch-offline-runtime]
