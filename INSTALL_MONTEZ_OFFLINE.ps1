@@ -11,7 +11,8 @@ $requiredFiles = @(
     "mpesa_recovery.py",
     "montez_offline_sync.py",
     "montez_offline_sync_server.py",
-    "requirements.txt"
+    "requirements.txt",
+    "INSTALL_MONTEZ_OFFLINE.cmd"
 )
 foreach ($file in $requiredFiles) {
     if (!(Test-Path (Join-Path $repoRoot $file))) {
