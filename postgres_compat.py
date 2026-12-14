@@ -37,7 +37,7 @@ def _qmark(sql):
 
 def rewrite(sql):
     raw=sql.strip()
-    if re.match(r"^BEGIN\\s+IMMEDIATE\\s*;?$",raw,re.I):
+    if raw.upper().rstrip(";").strip()=="BEGIN IMMEDIATE":
         return ("BEGIN",False)
     m=re.match(r"PRAGMA\s+table_info\s*\(\s*(\w+)\s*\)",raw,re.I)
     if m:
