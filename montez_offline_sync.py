@@ -231,6 +231,7 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
     conn = db.c()
     try:
         _ensure_local_schema(conn)
+        conn.commit()
         already = conn.execute(
             "SELECT cloud_token FROM montez_sync_device WHERE singleton=1"
         ).fetchone()
