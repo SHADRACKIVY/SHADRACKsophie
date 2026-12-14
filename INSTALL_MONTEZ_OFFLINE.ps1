@@ -97,6 +97,31 @@ if ($LASTEXITCODE -ne 0) {
     throw "The MONTEZ Python runtime has dependency conflicts. Resolve the reported package issue before using offline sales."
 }
 
+# Allow phones and tablets on the same trusted private Wi-Fi/LAN to reach this branch server.
+# The rule is restricted to the local subnet and TCP port 5007; it is not open to the public internet.
+$firewallRuleName = "MONTEZ LIQUOR Branch Wi-Fi Access TCP 5007"
+try {
+    $existingRule = Get-NetFirewallRule -DisplayName $firewallRuleName -ErrorAction SilentlyContinue
+    if (!$existingRule) {
+        $firewallCommand = "if (-not (Get-NetFirewallRule -DisplayName '$firewallRuleName' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -DisplayName '$firewallRuleName' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5007 -RemoteAddress LocalSubnet -Profile Private | Out-Null }"
+        $encodedFirewallCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($firewallCommand))
+        Write-Host "Requesting permission to allow phones on this private Wi-Fi to connect..." -ForegroundColor Yellow
+        $firewallProcess = Start-Process -FilePath "powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encodedFirewallCommand"
+        if ($firewallProcess.ExitCode -eq 0) {
+            Write-Host "Phone/tablet access enabled for this private local network." -ForegroundColor Green
+        }
+        else {
+            Write-Warning "Windows did not confirm the Wi-Fi firewall rule. MONTEZ will still work on this computer; phone access may require an administrator to allow TCP 5007 on Private networks."
+        }
+    }
+    else {
+        Write-Host "Phone/tablet local Wi-Fi access rule is already present." -ForegroundColor Green
+    }
+}
+catch {
+    Write-Warning "Could not configure Windows Firewall automatically. MONTEZ will still work on this computer; phone access may require an administrator to allow TCP 5007 on Private networks. $($_.Exception.Message)"
+}
+
 $desktop = [Environment]::GetFolderPath("Desktop")
 $shortcutPath = Join-Path $desktop "MONTEZ LIQUOR - $branchCode.lnk"
 $wsh = New-Object -ComObject WScript.Shell
