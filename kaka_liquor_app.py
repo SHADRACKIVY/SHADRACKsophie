@@ -3822,7 +3822,7 @@ class Handler(BaseHTTPRequestHandler):
         path=unquote(urlparse(self.path).path)
         # Machine-to-machine branch enrollment and replay use JSON + a device token.
         # These routes are intentionally separate from browser sessions/CSRF.
-        if path in ('/api/offline/bootstrap', '/api/offline/sync'):
+        if path in ('/api/offline/bootstrap', '/api/offline/sync', '/api/offline/refresh'):
             try:
                 if not getattr(core.db, 'is_postgres', False):
                     return send_json(self, {'error':'Offline cloud synchronization endpoints are available only on the central PostgreSQL service.'}, 503)
@@ -3834,7 +3834,10 @@ class Handler(BaseHTTPRequestHandler):
                     return send_json(self, result, 200)
                 authorization = str(self.headers.get('Authorization') or '')
                 token = authorization[7:].strip() if authorization.lower().startswith('bearer ') else ''
-                result = montez_sync_server.receive_batch(core.db, token, payload)
+                if path == '/api/offline/refresh':
+                    result = montez_sync_server.export_master_data(core.db, token, payload)
+                else:
+                    result = montez_sync_server.receive_batch(core.db, token, payload)
                 return send_json(self, result, 200)
             except PermissionError as exc:
                 return send_json(self, {'error':str(exc)}, 403)
