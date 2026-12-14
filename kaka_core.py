@@ -369,6 +369,15 @@ class DB:
 
 db=DB()
 
+def persistent_store(namespace):
+    if not db.is_postgres:
+        return {}
+    from persistent_store import PersistentDict
+    return PersistentDict(db.database_url, namespace)
+
+if db.is_postgres:
+    SESSIONS=persistent_store('core_sessions')
+
 def get_settings():
     c=db.c(); rows=c.execute('SELECT key,value FROM settings').fetchall(); c.close(); return {r['key']:r['value'] for r in rows}
 
