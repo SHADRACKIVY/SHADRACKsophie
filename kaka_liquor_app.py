@@ -3,7 +3,7 @@
 Zero-third-party-dependency web application.
 Uses Python standard library + SQLite; core business logic is reused from the tested core.
 """
-import os, io, json, time, secrets, socket, datetime as dt, html, re, zipfile, mimetypes, traceback, sqlite3, threading, hashlib
+import os, io, json, time, secrets, socket, datetime as dt, html, re, zipfile, mimetypes, traceback, sqlite3, threading, hashlib, subprocess
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,8 +44,8 @@ HOST = '0.0.0.0'
 PORT = int(os.environ.get('KAKA_PORT', '5000'))
 SECURE_COOKIE = (os.environ.get('MONTEZ_SECURE_COOKIE') or os.environ.get('KAKA_SECURE_COOKIE', '0')) == '1'
 COOKIE_SUFFIX = '; Secure' if SECURE_COOKIE else ''
-SESSIONS = {}
-CSRF = {}
+SESSIONS = core.persistent_store('web_sessions')
+CSRF = core.persistent_store('csrf_tokens')
 
 ROLE_LABELS = {
     'ADMIN': 'ADMINISTRATOR / DEVELOPER',
@@ -143,6 +143,15 @@ def business_logo_path():
     return None
 
 def business_logo_bytes():
+    if core.db.is_postgres:
+        c=core.db.c()
+        try:
+            row=c.execute("SELECT content,content_type FROM montez_business_assets WHERE asset_key='business_logo'").fetchone()
+        finally:
+            c.close()
+        if row:
+            return bytes(row['content']), row['content_type']
+        return LOGO.encode('utf-8'), 'image/svg+xml'
     path=business_logo_path()
     if path:
         with open(path,'rb') as f:
@@ -250,7 +259,8 @@ def session_user(handler, touch=True):
     # Sessions remain protected by explicit logout, active-user checks and permissions.
     current_ts = time.time()
     if touch:
-        SESSIONS[token]['last_activity'] = current_ts
+        entry['last_activity'] = current_ts
+        SESSIONS[token] = entry
     c = core.db.c(); r = c.execute('SELECT * FROM users WHERE id=? AND active=1', (int(entry['uid']),)).fetchone(); c.close()
     return dict(r) if r else None
 
@@ -1245,7 +1255,7 @@ def monthly_awards_html(start, end):
     # Live monthly standings for the executive dashboard.
     c=core.db.c()
     branches=[dict(r) for r in c.execute('''SELECT b.id,b.name,COUNT(s.id) transactions,COALESCE(SUM(s.total),0) revenue,COALESCE(SUM((SELECT SUM(sl.qty) FROM sale_lines sl WHERE sl.sale_id=s.id)),0) units FROM branches b LEFT JOIN sales s ON s.branch_id=b.id AND s.sold_at BETWEEN ? AND ? GROUP BY b.id ORDER BY revenue DESC,b.name''',(start,end)).fetchall()]
-    employees=[dict(r) for r in c.execute('''SELECT u.id,u.full_name,u.username,COALESCE(b.name,'Unassigned') branch_name,COUNT(s.id) transactions,COALESCE(SUM(s.total),0) revenue,COALESCE(SUM((SELECT SUM(sl.qty) FROM sale_lines sl WHERE sl.sale_id=s.id)),0) units FROM users u LEFT JOIN branches b ON b.id=COALESCE((SELECT s2.branch_id FROM sales s2 WHERE s2.user_id=u.id AND s2.branch_id IS NOT NULL ORDER BY s2.sold_at DESC LIMIT 1),u.branch_id) LEFT JOIN sales s ON s.user_id=u.id AND s.sold_at BETWEEN ? AND ? WHERE u.active=1 AND u.access_role='SALES' GROUP BY u.id ORDER BY revenue DESC,u.full_name''',(start,end)).fetchall()]
+    employees=[dict(r) for r in c.execute('''SELECT u.id,u.full_name,u.username,COALESCE(b.name,'Unassigned') branch_name,COUNT(s.id) transactions,COALESCE(SUM(s.total),0) revenue,COALESCE(SUM((SELECT SUM(sl.qty) FROM sale_lines sl WHERE sl.sale_id=s.id)),0) units FROM users u LEFT JOIN branches b ON b.id=COALESCE((SELECT s2.branch_id FROM sales s2 WHERE s2.user_id=u.id AND s2.branch_id IS NOT NULL ORDER BY s2.sold_at DESC LIMIT 1),u.branch_id) LEFT JOIN sales s ON s.user_id=u.id AND s.sold_at BETWEEN ? AND ? WHERE u.active=1 AND u.access_role='SALES' GROUP BY u.id,b.name ORDER BY revenue DESC,u.full_name''',(start,end)).fetchall()]
     c.close()
     def make_table(rows, label_key, label):
         total=sum(float(r.get('revenue') or 0) for r in rows)
@@ -2186,7 +2196,7 @@ def automatic_backup_worker():
 def backup_page(u):
     if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
     backup_dir=os.path.join(DATA_DIR,'backups'); os.makedirs(backup_dir,exist_ok=True)
-    backups=sorted((f for f in os.listdir(backup_dir) if f.lower().endswith('.db')),reverse=True)
+    backups=sorted((f for f in os.listdir(backup_dir) if f.lower().endswith('.db')),reverse=True) if not core.db.is_postgres else []
     auto_backups=[f for f in backups if f.startswith('MONTEZ_AUTO_BACKUP_')]
     c=core.db.c()
     try:
@@ -2198,9 +2208,9 @@ def backup_page(u):
     labels={'users':'Login accounts','branches':'Branches','products':'Products','branch_stock':'Branch stock balances','customers':'Customers','sales':'Sales','sale_lines':'Sale lines','sale_payments':'Sale payments','purchases':'Purchases','purchase_lines':'Purchase lines','expenses':'Expenses','credit_accounts':'Credit accounts','credit_payments':'Credit repayments','stock_movements':'Stock movements','stock_transfers':'Stock transfers','mpesa_transactions':'M-Pesa transactions','mpesa_stk_requests':'M-Pesa requests','settings':'Settings','audit_log':'Audit records'}
     count_rows=''.join(f'<tr><td>{esc(labels.get(k,k.replace("_"," ").title()))}</td><td style="text-align:right">{v:,}</td></tr>' for k,v in counts.items())
     latest=f'<p class="muted">Latest saved backup: {esc(backups[0])}</p>' if backups else '<p class="muted">No saved backup yet.</p>'
-    automatic_status=f'<p><b>Automatic protection:</b> {len(auto_backups)} dated snapshots retained (maximum {_AUTO_BACKUP_KEEP}); new verified snapshot every 6 hours.</p>'
+    automatic_status=(('<p><b>Automatic protection:</b> Neon-managed PostgreSQL recovery is enabled. Use the verified SQL export for an off-platform copy.</p>') if core.db.is_postgres else f'<p><b>Automatic protection:</b> {len(auto_backups)} dated snapshots retained (maximum {_AUTO_BACKUP_KEEP}); new verified snapshot every 6 hours.</p>')
     button=('<a class="btn gold" href="/backup/download">CREATE &amp; DOWNLOAD VERIFIED BACKUP</a>' if ready else '<button class="btn" type="button" disabled title="Add real business records first">BACKUP INCOMPLETE — ACTION REQUIRED</button>')
-    content=f'<section class="card"><h2>Database Backup &amp; Data Verification</h2><p>The system checks the live database before allowing a backup to be labelled complete. The downloaded SQLite file includes user accounts (including password hashes), roles, settings, branches, products, stock and all transaction tables.</p>{status}<div class="grid three" style="margin-top:12px"><div class="metric"><div class="muted">LOGIN ACCOUNTS</div><div class="v">{login_count:,}</div></div><div class="metric"><div class="muted">PRODUCTS</div><div class="v">{counts.get("products",0):,}</div></div><div class="metric"><div class="muted">BUSINESS ACTIVITY ROWS</div><div class="v">{business_count:,}</div></div></div><h3 style="margin-top:18px">Records included in the next backup</h3><table class="data-table"><thead><tr><th>Record Type</th><th style="text-align:right">Records found</th></tr></thead><tbody>{count_rows}</tbody></table><div class="actions" style="margin-top:14px">{button}</div>{latest}{automatic_status}<p class="muted" style="margin-top:12px">Every backup is integrity-checked and carries an internal verification manifest with record counts. Passwords are preserved as secure hashes, never exported as readable passwords. Download the file and keep an additional copy outside Render. Automatic snapshots are stored on the attached persistent disk at /var/data/backups and survive normal app deploys/restarts. This protects against application/container replacement, but a disk failure or account-level loss can still affect on-disk copies; download periodic copies to a separate computer or cloud storage.</p></section>'
+    content=f'<section class="card"><h2>Database Backup &amp; Data Verification</h2><p>The system checks the live database before allowing a backup to be labelled complete. The download contains login accounts (including password hashes), roles, settings, branches, products, stock and all transaction tables.</p>{status}<div class="grid three" style="margin-top:12px"><div class="metric"><div class="muted">LOGIN ACCOUNTS</div><div class="v">{login_count:,}</div></div><div class="metric"><div class="muted">PRODUCTS</div><div class="v">{counts.get("products",0):,}</div></div><div class="metric"><div class="muted">BUSINESS ACTIVITY ROWS</div><div class="v">{business_count:,}</div></div></div><h3 style="margin-top:18px">Records included in the next backup</h3><table class="data-table"><thead><tr><th>Record Type</th><th style="text-align:right">Records found</th></tr></thead><tbody>{count_rows}</tbody></table><div class="actions" style="margin-top:14px">{button}</div>{latest}{automatic_status}<p class="muted" style="margin-top:12px">Every backup is checked before download. Passwords are preserved as secure hashes, never exported as readable passwords. Download the file and keep an additional copy outside the hosting account. Neon provides managed PostgreSQL recovery; the SQL export is for independent off-platform protection.</p></section>'
     return layout(u,'Backup',content,'/backup')
 
 def audit_page(u):
@@ -4312,6 +4322,24 @@ class Handler(BaseHTTPRequestHandler):
         return send_file(self,build_xlsx(title,headers,rows),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',f'MONTEZ_LIQUOR_LEDGER_{ym}.xlsx')
     def download_backup(self,u):
         if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
+        if core.db.is_postgres:
+            c=core.db.c()
+            try:
+                counts=backup_inventory(c)
+                ready,login_count,business_count=backup_readiness(counts)
+                missing_hashes=int(c.execute("SELECT COUNT(*) FROM users WHERE password_hash IS NULL OR password_hash='' ").fetchone()[0])
+            finally:
+                c.close()
+            if login_count < 1 or missing_hashes:
+                raise RuntimeError('PostgreSQL backup rejected: login accounts or password hashes are missing.')
+            if not ready:
+                raise RuntimeError('Backup is valid but has no registered products or business transactions yet.')
+            result=subprocess.run(['pg_dump',os.environ['DATABASE_URL'],'--no-owner','--no-privileges'],capture_output=True,timeout=180)
+            if result.returncode != 0:
+                detail=(result.stderr or b'').decode('utf-8','replace')[:500]
+                raise RuntimeError('PostgreSQL backup failed: '+detail)
+            filename='MONTEZ_LIQUOR_POSTGRES_BACKUP_'+dt.datetime.now().strftime('%Y%m%d_%H%M%S')+'.sql'
+            return send_file(self,result.stdout,'application/sql',filename)
         backup_dir=os.path.join(DATA_DIR,'backups'); os.makedirs(backup_dir,exist_ok=True)
         fn=f'MONTEZ_LIQUOR_BACKUP_{dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")}.db'
         dest=os.path.join(backup_dir,fn)
@@ -4680,10 +4708,16 @@ def do_POST(self):
                 if form.get('remove_logo')=='1':
                     reason=form.get('change_reason','').strip()
                     if len(reason)<5: raise ValueError('A reason of at least 5 characters is required to remove the logo.')
-                    old=business_logo_path()
-                    if old:
-                        try: os.remove(old)
-                        except OSError: pass
+                    if core.db.is_postgres:
+                        c=core.db.c()
+                        try:
+                            c.execute("DELETE FROM montez_business_assets WHERE asset_key='business_logo'"); c.commit()
+                        finally: c.close()
+                    else:
+                        old=business_logo_path()
+                        if old:
+                            try: os.remove(old)
+                            except OSError: pass
                     core.update_settings(u,{'business_logo_filename':'','change_reason':reason}); add_flash(session_token(self),'Custom business logo removed.','success'); return redirect(self,'/settings')
                 reason=form.get('change_reason','').strip()
                 if len(reason)<5: raise ValueError('A reason of at least 5 characters is required to change the logo.')
@@ -4694,12 +4728,20 @@ def do_POST(self):
                 data=upload['data']
                 if len(data)>5*1024*1024: raise ValueError('Logo file must be 5 MB or smaller.')
                 filename='business_logo'+ext; target=os.path.join(DATA_DIR,filename)
-                for old_ext in ('.png','.jpg','.webp'):
-                    old_path=os.path.join(DATA_DIR,'business_logo'+old_ext)
-                    if os.path.exists(old_path) and old_path!=target:
-                        try: os.remove(old_path)
-                        except OSError: pass
-                with open(target,'wb') as f: f.write(data)
+                if core.db.is_postgres:
+                    c=core.db.c()
+                    try:
+                        c.execute("INSERT INTO montez_business_assets(asset_key,content,content_type,updated_at) VALUES('business_logo',?,?,NOW()) ON CONFLICT(asset_key) DO UPDATE SET content=EXCLUDED.content,content_type=EXCLUDED.content_type,updated_at=NOW()",(data,upload.get('content_type','application/octet-stream')))
+                        c.commit()
+                    finally:
+                        c.close()
+                else:
+                    for old_ext in ('.png','.jpg','.webp'):
+                        old_path=os.path.join(DATA_DIR,'business_logo'+old_ext)
+                        if os.path.exists(old_path) and old_path!=target:
+                            try: os.remove(old_path)
+                            except OSError: pass
+                    with open(target,'wb') as f: f.write(data)
                 core.update_settings(u,{'business_logo_filename':filename,'change_reason':reason}); add_flash(session_token(self),'Business logo uploaded successfully.','success'); return redirect(self,'/settings')
             except Exception as e: return send_html(self,settings_page(u,str(e)),400)
         if path=='/admin/record-change':
@@ -4748,7 +4790,8 @@ self.addEventListener("fetch",event=>{const req=event.request;if(req.method!=="G
 '''
 
 if __name__=='__main__':
-    threading.Thread(target=automatic_backup_worker,name='montez-automatic-backup',daemon=True).start()
+    if not core.db.is_postgres:
+        threading.Thread(target=automatic_backup_worker,name='montez-automatic-backup',daemon=True).start()
     print('='*60); print(APP_NAME); print('SERVER IS RUNNING'); print('='*60)
     print(f'Laptop: http://127.0.0.1:{PORT}'); print(f'Phone (same Wi-Fi): http://{ip_address()}:{PORT}'); print('='*60)
     ThreadingHTTPServer((HOST,PORT),Handler).serve_forever()

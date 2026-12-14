@@ -1,0 +1,32 @@
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=80 \
+    MONTEZ_PORT=80 \
+    KAKA_PORT=80 \
+    MONTEZ_DATA_DIR=/tmp/montez-data \
+    KAKA_DATA_DIR=/tmp/montez-data \
+    MONTEZ_SECURE_COOKIE=1 \
+    KAKA_SECURE_COOKIE=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && printf "Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: %s-pgdg\nComponents: main\nArchitectures: %s\nSigned-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc\n" "$VERSION_CODENAME" "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/pgdg.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-18 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+
+RUN python -m compileall -q kaka_core.py kaka_liquor_app.py mpesa_integration.py mpesa_recovery.py postgres_compat.py persistent_store.py \
+    && mkdir -p /tmp/montez-data
+
+EXPOSE 80
+CMD ["python", "kaka_liquor_app.py"]
