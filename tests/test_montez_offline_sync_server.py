@@ -33,6 +33,13 @@ class CloudReplayTests(unittest.TestCase):
         self.db = SQLiteDB()
         c = self.db.c()
         c.executescript("""
+            CREATE TABLE branches(id INTEGER PRIMARY KEY, name TEXT, code TEXT, active INTEGER);
+            CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT, sell_price REAL, active INTEGER);
+            CREATE TABLE suppliers(id INTEGER PRIMARY KEY, name TEXT, active INTEGER);
+            CREATE TABLE permissions(key TEXT PRIMARY KEY, label TEXT, description TEXT);
+            CREATE TABLE role_permissions(role TEXT, key TEXT, enabled INTEGER, PRIMARY KEY(role,key));
+            CREATE TABLE user_permissions(user_id INTEGER, key TEXT, enabled INTEGER, PRIMARY KEY(user_id,key));
+            CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT, updated_by INTEGER);
             CREATE TABLE sales(
                 id INTEGER PRIMARY KEY, branch_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
                 receipt_no TEXT NOT NULL UNIQUE, total REAL NOT NULL, status TEXT NOT NULL
@@ -58,6 +65,14 @@ class CloudReplayTests(unittest.TestCase):
                 PRIMARY KEY(branch_id, product_id)
             );
         """)
+        c.commit()
+        c.close()
+        c = self.db.c()
+        c.execute("INSERT INTO branches(id,name,code,active) VALUES(7,'Nakuru','NAKURU01',1)")
+        c.execute("INSERT INTO products(id,name,sell_price,active) VALUES(22,'Test Product',100,1)")
+        c.execute("INSERT INTO branch_stock(branch_id,product_id,qty) VALUES(7,22,8)")
+        c.execute("INSERT INTO settings(key,value,updated_at,updated_by) VALUES('receipt_footer','Cloud receipt','2026-12-14',NULL)")
+        c.execute("INSERT INTO settings(key,value,updated_at,updated_by) VALUES('mpesa_access_token','secret','2026-12-14',NULL)")
         c.commit()
         c.close()
         server.ensure_schema(self.db)
@@ -175,6 +190,26 @@ class CloudReplayTests(unittest.TestCase):
         row = c.execute("SELECT qty FROM branch_stock WHERE branch_id=7 AND product_id=22").fetchone()
         self.assertEqual(row["qty"], 8.0)
         c.close()
+
+
+    def test_authenticated_master_data_export_is_branch_scoped_and_excludes_secrets(self):
+        package = server.export_master_data(
+            self.db, self.token,
+            {"device_id": self.device_id, "branch_code": "NAKURU01", "protocol_version": 1},
+        )
+        self.assertEqual(package["branch"]["id"], 7)
+        self.assertEqual(package["tables"]["products"][0]["name"], "Test Product")
+        self.assertEqual(package["tables"]["branch_stock"], [{"branch_id": 7, "product_id": 22, "qty": 8.0}])
+        settings = {row["key"]: row["value"] for row in package["tables"]["settings"]}
+        self.assertEqual(settings["receipt_footer"], "Cloud receipt")
+        self.assertNotIn("mpesa_access_token", settings)
+
+    def test_master_data_export_rejects_wrong_device_identity(self):
+        with self.assertRaises(PermissionError):
+            server.export_master_data(
+                self.db, self.token,
+                {"device_id": "another-device", "branch_code": "NAKURU01", "protocol_version": 1},
+            )
 
     def test_unknown_table_is_rejected(self):
         event = {
