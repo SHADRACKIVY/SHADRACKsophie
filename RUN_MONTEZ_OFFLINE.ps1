@@ -8,17 +8,26 @@ $appPath = Join-Path $repoRoot "kaka_liquor_app.py"
 $corePath = Join-Path $repoRoot "kaka_core.py"
 $configDir = Join-Path $env:LOCALAPPDATA "MONTEZ_LIQUOR"
 $branchCodePath = Join-Path $configDir "branch_code.txt"
+$pythonPath = Join-Path $configDir "venv\Scripts\python.exe"
 
 if (!(Test-Path $appPath) -or !(Test-Path $corePath)) {
-    throw "MONTEZ application files were not found. Run this script from the MONTEZ application folder."
+    throw "MONTEZ application files were not found. Run this script from the complete MONTEZ application folder."
 }
 if (!(Test-Path $branchCodePath)) {
     throw "Branch setup is missing. Run INSTALL_MONTEZ_OFFLINE.ps1 first."
+}
+if (!(Test-Path $pythonPath)) {
+    throw "The MONTEZ Python runtime is missing. Run INSTALL_MONTEZ_OFFLINE.ps1 while connected to the internet to install the required dependencies."
 }
 
 $branchCode = (Get-Content -LiteralPath $branchCodePath -Raw).Trim().ToUpperInvariant()
 if ($branchCode -notmatch '^[A-Z0-9][A-Z0-9_-]{1,19}$') {
     throw "The saved branch code is invalid. Run INSTALL_MONTEZ_OFFLINE.ps1 again."
+}
+
+& $pythonPath -c "import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    throw "The MONTEZ Python runtime is not Python 3.10 or newer. Re-run INSTALL_MONTEZ_OFFLINE.ps1."
 }
 
 $dataDir = Join-Path (Join-Path $env:LOCALAPPDATA "MONTEZ_LIQUOR_DATA") $branchCode
@@ -39,28 +48,6 @@ $env:MONTEZ_SECURE_COOKIE = "0"
 $env:KAKA_SECURE_COOKIE = "0"
 Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
 
-$pythonLauncher = Get-Command "py" -ErrorAction SilentlyContinue
-$pythonCommand = Get-Command "python" -ErrorAction SilentlyContinue
-$pythonPath = $null
-$useLauncher = $false
-
-if ($pythonLauncher) {
-    & $pythonLauncher.Source -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)" 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        $pythonPath = $pythonLauncher.Source
-        $useLauncher = $true
-    }
-}
-if (!$pythonPath -and $pythonCommand) {
-    & $pythonCommand.Source -c "import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)" 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        $pythonPath = $pythonCommand.Source
-    }
-}
-if (!$pythonPath) {
-    throw "Python 3.10 or newer is required. Install Python for Windows, then run this launcher again."
-}
-
 $syncCheckScript = @'
 import sqlite3, sys
 try:
@@ -73,16 +60,10 @@ except Exception:
 '@
 $syncState = "NEEDS_BOOTSTRAP"
 if (Test-Path $dbPath) {
-    if ($useLauncher) {
-        $syncState = (& $pythonPath -3 -c $syncCheckScript $dbPath | Out-String).Trim()
-    }
-    else {
-        $syncState = (& $pythonPath -c $syncCheckScript $dbPath | Out-String).Trim()
-    }
+    $syncState = (& $pythonPath -c $syncCheckScript $dbPath | Out-String).Trim()
 }
 
-# First enrollment requires connectivity once. After that, the branch can start
-# without internet; its background worker retries the cloud queue automatically.
+# First enrollment requires connectivity once. After that, this app can start offline.
 if ($syncState -ne "READY") {
     if (Test-Path $bootstrapPath) {
         Write-Host "A saved branch setup package will be installed into this local database." -ForegroundColor Cyan
@@ -155,10 +136,5 @@ if (!$SkipBrowser) {
     } | Out-Null
 }
 
-if ($useLauncher) {
-    & $pythonPath -3 $appPath
-}
-else {
-    & $pythonPath $appPath
-}
+& $pythonPath $appPath
 exit $LASTEXITCODE
