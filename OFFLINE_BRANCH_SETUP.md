@@ -37,6 +37,12 @@ The SQLite database is kaka_liquor.db. Automatic SQLite backups are stored in th
 
 The branch code entered during installation must be the exact unique code assigned to that branch. Each branch computer must use a different branch code. Keep the application repository folder in place because the desktop shortcut starts the application from that folder.
 
+## Local change journal (sync groundwork)
+
+When the local launcher starts, MONTEZ creates a stable device identity for that branch computer and installs SQLite triggers for branch operational records. Sales, sale lines, payments, customers, credit accounts and repayments, purchases, purchase lines, expenses, stock movements, and branch stock changes are added to a durable, ordered outbox in the same SQLite transaction as the original write. A restart does not reset the device identity or the queue. The outbox can be acknowledged only by explicit event IDs.
+
+This is **not yet cloud synchronization**. The queue is currently local only: it is not uploaded, no event is marked delivered to Vercel/Neon, and no central report receives these records. The cloud receiver, secure per-device credentials, bootstrap/master-data download, ID reconciliation, replay, duplicate protection, and conflict handling still need to be completed and tested. Do not clear the outbox or treat a local transaction as centrally synchronized.
+
 ## What this phase does and does not do
 
 This phase enables a branch computer to run the existing MONTEZ server locally using its durable SQLite database. Its existing application pages and transactions are handled by the local Python process; it is not merely a cached error page.
