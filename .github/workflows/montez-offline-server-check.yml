@@ -1,0 +1,27 @@
+name: MONTEZ online-offline sync server tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'montez_offline_sync_server.py'
+      - 'tests/test_montez_offline_sync_server.py'
+      - 'kaka_liquor_app.py'
+      - '.github/workflows/montez-offline-server-check.yml'
+  push:
+    branches: [feature/montez-branch-offline-runtime]
+    paths:
+      - 'montez_offline_sync_server.py'
+      - 'tests/test_montez_offline_sync_server.py'
+      - 'kaka_liquor_app.py'
+      - '.github/workflows/montez-offline-server-check.yml'
+
+jobs:
+  sync-server-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run branch sync server tests
+        run: python -m unittest discover -s tests -p 'test_montez_offline_sync_server.py' -v
