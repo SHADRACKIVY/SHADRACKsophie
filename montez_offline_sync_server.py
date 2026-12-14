@@ -106,10 +106,13 @@ def _export_branch(conn: Any, branch_id: int, user: dict[str, Any]) -> dict[str,
                 WHERE sa.branch_id=?
         )
         ORDER BY id
-    """, (int(user["id"]), branch_id, branch_id, branch_id, branch_id, branch_id, branch_id))
+    """, (int(user["id"]), branch_id, branch_id, branch_id, branch_id, branch_id, branch_id, branch_id))
     # Preserve historic staff names for reports, but only the enrolling operator
-    # can sign in on this single-user branch computer.
+    # can sign in on this single-user branch computer. Normalize inactive copies
+    # to the local branch so their historical foreign keys remain valid.
     for branch_user in branch_users:
+        branch_user["branch_id"] = branch_id
+        branch_user["home_branch_id"] = branch_id
         if int(branch_user["id"]) != int(user["id"]):
             branch_user["active"] = 0
             # Do not replicate other employees' password hashes to an offline device.
@@ -152,6 +155,8 @@ def _export_branch(conn: Any, branch_id: int, user: dict[str, Any]) -> dict[str,
     tables["stock_movements"] = _rows(conn, "SELECT * FROM stock_movements WHERE branch_id=? ORDER BY id", (branch_id,))
     tables["branch_stock"] = _rows(conn, "SELECT * FROM branch_stock WHERE branch_id=? ORDER BY product_id", (branch_id,))
     tables["suppliers"] = _rows(conn, "SELECT * FROM suppliers ORDER BY id")
+    for supplier in tables["suppliers"]:
+        supplier["created_by"] = None
     tables["permissions"] = _rows(conn, "SELECT * FROM permissions ORDER BY key")
     tables["role_permissions"] = _rows(conn, "SELECT * FROM role_permissions ORDER BY role,key")
     tables["user_permissions"] = _rows(conn, "SELECT * FROM user_permissions WHERE user_id=? ORDER BY key", (int(user["id"]),))
