@@ -2008,8 +2008,9 @@ def branches_page(u, message=''):
     table=[]
     for r in rows:
         status='ACTIVE' if r['active'] else 'INACTIVE'
-        table.append([esc(r['name']),esc(r['code'] or ''),esc(r['location'] or ''),esc(r['phone'] or ''),r['staff_count'],r['sales_count'],status,f'''<form method="post" action="/branches" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="branch_id" value="{r['id']}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="active" value="{0 if r['active'] else 1}"><button class="btn {'danger' if r['active'] else ''}">{'DEACTIVATE' if r['active'] else 'ACTIVATE'}</button></form>'''])
-    content=f'''{notice}<section class="card"><div class="section-head"><h2>Branch Registration</h2><span class="pill">ADMINISTRATOR ONLY</span></div><p class="muted">Register every outlet here, then assign every Sales Person to one active branch under User Management.</p><form method="post" action="/branches">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="create"><div class="form-grid"><div><label>Branch Name *</label><input name="name" required></div><div><label>Branch Code</label><input name="code" placeholder="e.g. NKR-01"></div><div><label>Location / Address</label><input name="location"></div><div><label>Branch Phone</label><input name="phone"></div></div><div class="actions" style="margin-top:12px"><button class="btn gold">REGISTER BRANCH</button></div></form></section><section class="card" style="margin-top:14px">{html_table(['Branch','Code','Location','Phone','Active Staff','Sales Transactions','Status','Action'],table,'No branches registered.')}</section>'''
+        code_action=(f'''<form method="post" action="/branches" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="branch_id" value="{r['id']}"><input type="hidden" name="action" value="set_code"><input name="code" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{{1,19}}" placeholder="NKR01" style="max-width:110px"><button class="btn">SAVE CODE</button></form>''' if not r['code'] else esc(r['code']))
+        table.append([esc(r['name']),code_action,esc(r['location'] or ''),esc(r['phone'] or ''),r['staff_count'],r['sales_count'],status,f'''<form method="post" action="/branches" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="branch_id" value="{r['id']}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="active" value="{0 if r['active'] else 1}"><button class="btn {'danger' if r['active'] else ''}">{'DEACTIVATE' if r['active'] else 'ACTIVATE'}</button></form>'''])
+    content=f'''{notice}<section class="card"><div class="section-head"><h2>Branch Registration</h2><span class="pill">ADMINISTRATOR ONLY</span></div><p class="muted">Register every outlet here, then assign every Sales Person to one active branch under User Management.</p><form method="post" action="/branches">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="create"><div class="form-grid"><div><label>Branch Name *</label><input name="name" required></div><div><label>Branch Code * <span class="muted">(required for offline device sync)</span></label><input name="code" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,19}" maxlength="20" placeholder="e.g. NKR01"></div><div><label>Location / Address</label><input name="location"></div><div><label>Branch Phone</label><input name="phone"></div></div><div class="actions" style="margin-top:12px"><button class="btn gold">REGISTER BRANCH</button></div></form></section><section class="card" style="margin-top:14px">{html_table(['Branch','Code','Location','Phone','Active Staff','Sales Transactions','Status','Action'],table,'No branches registered.')}</section>'''
     return layout(u,'Branch Registration',content,'/branches','Register and manage company branches')
 
 
@@ -4090,12 +4091,26 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     action=form.get('action','create'); ts=now()
                     if action=='create':
-                        name=form.get('name','').strip(); code=form.get('code','').strip().upper() or None; location=form.get('location','').strip(); phone=form.get('phone','').strip()
+                        name=form.get('name','').strip(); code=form.get('code','').strip().upper(); location=form.get('location','').strip(); phone=form.get('phone','').strip()
                         if not name: raise ValueError('Branch name is required.')
+                        if not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{1,19}',code): raise ValueError('Enter a unique branch code of 2–20 letters/numbers, hyphens or underscores. It is required for one-device offline synchronization.')
+                        if c.execute('SELECT 1 FROM branches WHERE upper(code)=?',(code,)).fetchone(): raise ValueError('That branch code is already assigned. Enter a different unique code.')
                         c.execute('INSERT INTO branches(name,code,location,phone,active,created_at,updated_at) VALUES(?,?,?,?,1,?,?)',(name,code,location,phone,ts,ts)); bid=c.execute('SELECT id FROM branches WHERE name=?',(name,)).fetchone()['id']
                         for pr in c.execute('SELECT id,avg_cost,sell_price,wholesale_price,reorder_level FROM products').fetchall():
                             c.execute('INSERT OR IGNORE INTO branch_stock(branch_id,product_id,qty,avg_cost,buy_price,sell_price,wholesale_price,reorder_level,updated_at) VALUES(?,?,0,?,?,?,?,?,?)',(bid,pr['id'],float(pr['avg_cost'] or 0),float(pr['avg_cost'] or 0),float(pr['sell_price'] or 0),float(pr['wholesale_price'] or pr['sell_price'] or 0),float(pr['reorder_level'] or 0),ts))
                         core.db.audit(c,u,'CREATE','BRANCH',bid,f'{name} code={code or ""}'); c.commit(); msg='Branch registered successfully.'
+                    elif action=='set_code':
+                        bid=int(form.get('branch_id','0') or 0)
+                        code=form.get('code','').strip().upper()
+                        if not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{1,19}',code):
+                            raise ValueError('Enter a valid branch code of 2–20 letters/numbers, hyphens or underscores.')
+                        duplicate=c.execute('SELECT id FROM branches WHERE upper(code)=? AND id<>?',(code,bid)).fetchone()
+                        if duplicate: raise ValueError('That branch code is already assigned to another branch.')
+                        br=c.execute('SELECT name FROM branches WHERE id=?',(bid,)).fetchone()
+                        if not br: raise ValueError('Branch not found.')
+                        c.execute('UPDATE branches SET code=?,updated_at=? WHERE id=?',(code,ts,bid))
+                        core.db.audit(c,u,'SET BRANCH SYNC CODE','BRANCH',bid,f'{br["name"]} code={code}')
+                        c.commit(); msg='Branch code saved. This code is required when registering its one offline device.'
                     elif action=='toggle':
                         bid=int(form.get('branch_id','0') or 0); active=1 if form.get('active')=='1' else 0
                         br=c.execute('SELECT * FROM branches WHERE id=?',(bid,)).fetchone()
