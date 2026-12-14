@@ -148,6 +148,34 @@ class CloudReplayTests(unittest.TestCase):
         self.assertEqual(result["accepted_event_ids"], [])
         self.assertIn("changed while this branch was offline", result["conflict"]["message"])
 
+    def test_branch_stock_composite_key_insert_and_update(self):
+        insert_event = {
+            "local_seq": 1,
+            "event_id": "0e" * 16,
+            "table_name": "branch_stock",
+            "row_key": "7:22",
+            "operation": "UPSERT",
+            "payload": {"branch_id": 7, "product_id": 22, "qty": 10.0},
+            "before_payload": None,
+        }
+        first = server.receive_batch(self.db, self.token, self.envelope([insert_event]))
+        self.assertEqual(first["accepted_event_ids"], [insert_event["event_id"]])
+        update_event = {
+            "local_seq": 2,
+            "event_id": "0f" * 16,
+            "table_name": "branch_stock",
+            "row_key": "7:22",
+            "operation": "UPSERT",
+            "payload": {"branch_id": 7, "product_id": 22, "qty": 8.0},
+            "before_payload": {"branch_id": 7, "product_id": 22, "qty": 10.0},
+        }
+        second = server.receive_batch(self.db, self.token, self.envelope([update_event]))
+        self.assertEqual(second["accepted_event_ids"], [update_event["event_id"]])
+        c = self.db.c()
+        row = c.execute("SELECT qty FROM branch_stock WHERE branch_id=7 AND product_id=22").fetchone()
+        self.assertEqual(row["qty"], 8.0)
+        c.close()
+
     def test_unknown_table_is_rejected(self):
         event = {
             "local_seq": 1, "event_id": "0d" * 16, "table_name": "users",
