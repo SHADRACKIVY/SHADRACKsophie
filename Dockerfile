@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY kaka_core.py kaka_liquor_app.py mpesa_integration.py mpesa_recovery.py ./
+COPY kaka_core.py kaka_liquor_app.py mpesa_integration.py mpesa_recovery.py montez_offline_sync.py montez_offline_sync_server.py ./
 
 RUN python -m compileall -q kaka_core.py kaka_liquor_app.py mpesa_integration.py mpesa_recovery.py \
     && mkdir -p /var/data \
