@@ -112,6 +112,8 @@ def _export_branch(conn: Any, branch_id: int, user: dict[str, Any]) -> dict[str,
     for branch_user in branch_users:
         if int(branch_user["id"]) != int(user["id"]):
             branch_user["active"] = 0
+            # Do not replicate other employees' password hashes to an offline device.
+            branch_user["password_hash"] = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
     tables["users"] = branch_users
     tables["products"] = _rows(conn, "SELECT * FROM products ORDER BY id")
     tables["customers"] = _rows(conn, """
