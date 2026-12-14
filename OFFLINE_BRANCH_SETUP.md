@@ -1,67 +1,47 @@
-# MONTEZ branch-local runtime (Phase 1)
+# MONTEZ online/offline branch runtime
 
-## Operating model
+## How it works
 
-MONTEZ is being prepared for one operator and one primary computer at each branch. The local runtime starts the existing Python application on that computer and uses a separate SQLite database for that branch. It does not require Render, Vercel, Neon, or an internet connection for local POS and business-record operations after the application files and Python are installed.
+MONTEZ is designed to keep one primary computer at each branch. The branch computer runs the existing MONTEZ application against its own SQLite database. The central service uses PostgreSQL. The local app does not require internet to open or record supported branch transactions after the device has been enrolled and provisioned.
 
-This is a local operating runtime, not yet the finished online/offline synchronization feature.
+When internet is available, a background worker checks in about every 20 seconds. It uploads branch transactions in order and marks them delivered only after the cloud confirms their event IDs. Repeated uploads are deduplicated by the cloud. When the local outbox is empty, the device refreshes cloud-owned reference data such as products, suppliers, permissions, receipt settings and that branch's stock.
 
-## Install on a branch computer
+## Installation
 
 Prerequisites:
 
 - Windows 10 or 11.
 - Python 3.10 or newer.
-- A local copy of this MONTEZ application repository.
+- A local copy of the MONTEZ application repository.
+- A registered, active branch with its unique branch code.
+- A working internet connection for first-time enrolment.
 
-From the repository folder, open PowerShell and run the following commands:
-
-    Set-ExecutionPolicy -Scope Process Bypass
-    .\INSTALL_MONTEZ_OFFLINE.ps1
-
-The installer creates a desktop shortcut. On the first launch, MONTEZ asks securely for a new Administrator password. Do not use the old default password.
-
-Start MONTEZ from the desktop shortcut. The local application opens at:
-
-    http://127.0.0.1:5007
-
-Keep the PowerShell window open while using the application. Close it only after finishing work.
-
-## Local database and automatic backup
-
-The launcher deliberately removes DATABASE_URL from the local process and sets both MONTEZ_DATA_DIR and KAKA_DATA_DIR to a branch-specific directory:
+The installer creates the local data directory under:
 
     %LOCALAPPDATA%\MONTEZ_LIQUOR_DATA\<BRANCH_CODE>\
 
-The SQLite database is kaka_liquor.db. Automatic SQLite backups are stored in the backups subfolder. The current app's backup worker takes a snapshot at startup and every six hours, verifies SQLite integrity, and retains the newest 60 automatic snapshots.
+The branch operator signs in with their online MONTEZ username and password and the branch code. The bootstrap process downloads the branch's permitted data and creates a device credential. Keep that credential private. Only one active offline device is currently allowed per branch.
 
-The branch code entered during installation must be the exact unique code assigned to that branch. Each branch computer must use a different branch code. Keep the application repository folder in place because the desktop shortcut starts the application from that folder.
+The local application opens at:
 
-## Local change journal (sync groundwork)
+    http://127.0.0.1:5007
 
-When the local launcher starts, MONTEZ creates a stable device identity for that branch computer and installs SQLite triggers for branch operational records. Sales, sale lines, payments, customers, credit accounts and repayments, purchases, purchase lines, expenses, stock movements, and branch stock changes are added to a durable, ordered outbox in the same SQLite transaction as the original write. A restart does not reset the device identity or the queue. The outbox can be acknowledged only by explicit event IDs.
+Keep the application process running while the branch is trading. Do not copy one branch's database over another branch's computer.
 
-This is **not yet cloud synchronization**. The queue is currently local only: it is not uploaded, no event is marked delivered to Vercel/Neon, and no central report receives these records. The cloud receiver, secure per-device credentials, bootstrap/master-data download, ID reconciliation, replay, duplicate protection, and conflict handling still need to be completed and tested. Do not clear the outbox or treat a local transaction as centrally synchronized.
+## Local records, backups and synchronization
 
-## What this phase does and does not do
+The branch SQLite database stores local sales, sale lines, payments, customers, credit accounts and repayments, purchases, purchase lines, expenses, stock movements and branch stock. A transactional outbox records supported changes in the same local database transaction as the business record. A restart does not reset the device identity or pending upload queue.
 
-This phase enables a branch computer to run the existing MONTEZ server locally using its durable SQLite database. Its existing application pages and transactions are handled by the local Python process; it is not merely a cached error page.
+The application creates verified SQLite backups at startup and every six hours, retaining the newest 60 automatic snapshots in the local backup folder. Also keep a backup on a separate device or secure cloud location; a backup on the same computer does not protect against theft, fire or disk failure.
 
-The current Vercel-hosted Progressive Web App has a service worker, but its offline page explicitly states that offline sales, purchases, expenses, stock changes, and synchronization are not enabled. A normal service-worker cache cannot make the Python server-side business logic work when the cloud server is unreachable.
+After connectivity returns, pending events upload automatically. Cloud-confirmed events are acknowledged by ID. If a central record changed while the branch was disconnected, the server rejects the conflicting event for review rather than silently overwriting the central change. Cloud master data is refreshed only after the local outbox is empty, so incoming stock updates cannot overwrite unuploaded local stock movements. The refresh replaces permission and safe-setting snapshots while preserving local transactions and existing product/supplier records.
 
-**Automatic synchronization is not implemented by this phase.** A local SQLite database and the online Neon PostgreSQL database are separate data stores. Do not assume local sales will appear in the cloud until the device identity, branch-scoped outbox, authenticated synchronization API, idempotent replay, conflict handling, and two-way master-data refresh have been implemented and tested.
+## What still requires internet
 
-The next phase must synchronize at least: sales and sale lines/payments, branch stock and stock movements, purchases, expenses, customers and credit accounts/payments, and audit events. It must prevent duplicate transactions and reconcile stock/credit balances. Changes to central product definitions, permissions, and branch settings need an explicit cloud-to-device refresh policy.
+M-Pesa STK prompts and provider verification, real-time cloud reports, cross-branch reporting and first-time branch enrollment require internet access. Manual M-Pesa details entered locally remain unverified until checked against the provider. The local application must not display a transaction as cloud-synchronized until the server has acknowledged it.
 
-## Connectivity-sensitive operations
+## Release and safety status
 
-Cash sales, local stock updates, purchases, expenses, and customer/credit records can be recorded in the local SQLite database while the computer is disconnected.
+The source branch has automated tests for local outbox capture, cloud authentication, branch isolation, replay protection and end-to-end synchronization. The live MONTEZ rollout is not complete until the new cloud endpoints are deployed, the historic Render database is recovered and migrated, and the actual branch computer passes a disconnected sale followed by successful reconnection and reconciliation.
 
-M-Pesa STK prompts, callback verification, cloud reports, and central cross-branch reporting require internet connectivity. When disconnected, M-Pesa codes can be recorded locally only where the existing workflow supports manual entry; they must remain unverified until reconciled with the provider.
-
-## Safety
-
-- Do not delete the local database or its backup folder.
-- Do not copy one branch's database over another branch's database.
-- Do not use the Vercel-hosted app as an offline POS until the synchronization phase has passed its tests.
-- A backup on the same computer protects against application/database corruption, but not theft, fire, disk failure, or loss of the whole computer. External and cloud copies are required for those risks.
+Do not use an unprovisioned local database for live trading. Do not delete the old Render persistent disk or database during recovery. The hosted offline landing page is not a substitute for the local branch application.
