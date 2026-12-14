@@ -1,0 +1,100 @@
+name: MONTEZ offline PowerShell validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'INSTALL_MONTEZ_OFFLINE.ps1'
+      - 'INSTALL_MONTEZ_OFFLINE.cmd'
+      - 'RUN_MONTEZ_OFFLINE.ps1'
+      - 'OFFLINE_BRANCH_SETUP.md'
+      - '.github/workflows/montez-offline-powershell-check.yml'
+  push:
+    branches: [feature/montez-branch-offline-runtime]
+    paths:
+      - 'INSTALL_MONTEZ_OFFLINE.ps1'
+      - 'INSTALL_MONTEZ_OFFLINE.cmd'
+      - 'RUN_MONTEZ_OFFLINE.ps1'
+      - '.github/workflows/montez-offline-powershell-check.yml'
+
+jobs:
+  parse-windows-scripts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse installer and launcher with PowerShell
+        shell: pwsh
+        run: |
+          $files = @('INSTALL_MONTEZ_OFFLINE.ps1', 'RUN_MONTEZ_OFFLINE.ps1')
+          foreach ($file in $files) {
+            if (!(Test-Path $file)) {
+              throw "Missing expected script: $file"
+            }
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $file),
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              throw "PowerShell parser found errors in $file"
+            }
+            Write-Host "PASS: $file parsed successfully."
+          }
+          if (!(Test-Path 'INSTALL_MONTEZ_OFFLINE.cmd')) {
+            throw "Missing double-click installer: INSTALL_MONTEZ_OFFLINE.cmd"
+          }
+      - name: Package clean MONTEZ Windows branch runtime
+        shell: pwsh
+        run: |
+          $workspace = $env:GITHUB_WORKSPACE
+          $stageRoot = Join-Path $env:RUNNER_TEMP 'MONTEZ-OFFLINE-WINDOWS'
+          $zipPath = Join-Path $workspace 'MONTEZ-OFFLINE-WINDOWS.zip'
+          Remove-Item $stageRoot, $zipPath -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
+
+          $excludedDirectories = @(
+            '.git', '__pycache__', '.venv', 'venv', 'node_modules',
+            'instance', 'backups', 'data', 'uploads', 'logs', 'dist',
+            'build', '.pytest_cache', '.mypy_cache'
+          )
+          $excludedExtensions = @('.db', '.sqlite', '.sqlite3', '.wal', '.shm', '.log', '.pyc', '.zip')
+          $trackedFiles = @(git -C $workspace ls-files)
+          if ($trackedFiles.Count -eq 0) {
+            throw 'Git did not return any tracked MONTEZ source files.'
+          }
+
+          foreach ($relativePath in $trackedFiles) {
+            $relativePath = $relativePath.Trim()
+            if (!$relativePath) { continue }
+            $segments = $relativePath -split '[/\\]'
+            if ($segments | Where-Object { $excludedDirectories -contains $_ }) { continue }
+            $fileName = [System.IO.Path]::GetFileName($relativePath)
+            if ($fileName -match '^\.env($|\.)') { continue }
+            if ($excludedExtensions -contains [System.IO.Path]::GetExtension($fileName).ToLowerInvariant()) { continue }
+
+            $sourcePath = Join-Path $workspace $relativePath
+            if (!(Test-Path -LiteralPath $sourcePath -PathType Leaf)) { continue }
+            $targetPath = Join-Path $stageRoot $relativePath
+            $targetDirectory = Split-Path -Parent $targetPath
+            New-Item -ItemType Directory -Force -Path $targetDirectory | Out-Null
+            Copy-Item -LiteralPath $sourcePath -Destination $targetPath -Force
+          }
+
+          if (!(Test-Path (Join-Path $stageRoot 'INSTALL_MONTEZ_OFFLINE.cmd'))) {
+            throw 'The packaged app is missing its double-click installer.'
+          }
+          if (!(Test-Path (Join-Path $stageRoot 'requirements.txt'))) {
+            throw 'The packaged app is missing requirements.txt.'
+          }
+          Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          Write-Host "Created clean Windows bundle: $zipPath"
+          Write-Host "Bundle size (MB): $([math]::Round((Get-Item $zipPath).Length / 1MB, 2))"
+      - name: Upload MONTEZ offline Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: montez-offline-windows-runtime
+          path: MONTEZ-OFFLINE-WINDOWS.zip
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,29 @@
+name: MONTEZ offline sync outbox tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'montez_offline_sync.py'
+      - 'tests/test_montez_offline_sync.py'
+      - 'kaka_liquor_app.py'
+      - 'RUN_MONTEZ_OFFLINE.ps1'
+      - '.github/workflows/montez-offline-sync-check.yml'
+  push:
+    branches: [feature/montez-branch-offline-runtime]
+    paths:
+      - 'montez_offline_sync.py'
+      - 'tests/test_montez_offline_sync.py'
+      - 'kaka_liquor_app.py'
+      - 'RUN_MONTEZ_OFFLINE.ps1'
+      - '.github/workflows/montez-offline-sync-check.yml'
+
+jobs:
+  local-outbox-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run offline outbox tests
+        run: python -m unittest discover -s tests -p 'test_montez_offline_sync.py' -v

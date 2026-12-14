@@ -25,7 +25,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
-RUN python -m compileall -q kaka_core.py kaka_liquor_app.py mpesa_integration.py mpesa_recovery.py postgres_compat.py persistent_store.py \
+RUN python -m compileall -q kaka_core.py kaka_liquor_app.py mpesa_integration.py mpesa_recovery.py montez_offline_sync.py montez_offline_sync_server.py postgres_compat.py persistent_store.py \
     && mkdir -p /tmp/montez-data
 
 EXPOSE 80
