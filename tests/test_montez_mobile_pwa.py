@@ -36,7 +36,7 @@ class MontezMobilePwaTests(unittest.TestCase):
         self.assertIn("'512x512'", self.source)
         self.assertIn("apple-touch-icon", self.source)
         self.assertIn("apple-mobile-web-app-capable", self.source)
-        self.assertIn("name='viewport'", self.source)
+        self.assertIn('name="viewport"', self.source)
 
     def test_pwa_png_icons_are_valid(self):
         functions = [
