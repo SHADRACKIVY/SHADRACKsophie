@@ -88,6 +88,7 @@ def rewrite(sql):
     raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s+COLLATE\s+NOCASE",r"LOWER(\1)",raw,flags=re.I)
     raw=re.sub(r"\bCOLLATE\s+NOCASE\b","",raw,flags=re.I)
     raw=re.sub(r"\bLIKE\b","ILIKE",raw,flags=re.I)
+    raw=re.sub(r'"([A-Z][A-Z0-9_ -]*)"',r"'\1'",raw)
 
     m=re.match(r"INSERT\s+INTO\s+(\w+)",raw,re.I)
     ret=bool(m and m.group(1).lower() in AUTO_ID and "RETURNING" not in raw.upper())
