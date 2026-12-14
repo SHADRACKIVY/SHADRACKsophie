@@ -128,7 +128,7 @@ class OfflineOnlineRoundTripTests(unittest.TestCase):
                 self.end_headers()
 
             def do_POST(self):
-                if self.path != "/api/offline/sync":
+                if self.path not in ("/api/offline/sync", "/api/offline/refresh"):
                     self.send_response(404)
                     self.end_headers()
                     return
@@ -137,7 +137,10 @@ class OfflineOnlineRoundTripTests(unittest.TestCase):
                 auth = self.headers.get("Authorization", "")
                 bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
                 try:
-                    result = montez_offline_sync_server.receive_batch(cloud_db, bearer, payload)
+                    if self.path == "/api/offline/refresh":
+                        result = montez_offline_sync_server.export_master_data(cloud_db, bearer, payload)
+                    else:
+                        result = montez_offline_sync_server.receive_batch(cloud_db, bearer, payload)
                     raw = json.dumps(result).encode("utf-8")
                     self.send_response(200)
                 except Exception as exc:
@@ -178,6 +181,27 @@ class OfflineOnlineRoundTripTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(float(stock["qty"]), 8.0)
         self.assertEqual(c.execute("SELECT COUNT(*) n FROM montez_sync_received_events").fetchone()["n"], 4)
+        c.close()
+
+        c = self.cloud.c()
+        c.execute("UPDATE products SET sell_price=275,updated_at=? WHERE id=?", (core.now_str(), self.product_id))
+        c.execute("UPDATE branch_stock SET qty=12,updated_at=? WHERE branch_id=? AND product_id=?",
+                  (core.now_str(), self.branch_id, self.product_id))
+        c.execute(
+            "INSERT INTO settings(key,value,updated_at,updated_by) VALUES('receipt_footer','Cloud updated',?,NULL) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            (core.now_str(),),
+        )
+        c.commit()
+        c.close()
+
+        refresh_result = montez_offline_sync.sync_once(self.local)
+        self.assertEqual(refresh_result["status"], "refreshed")
+        c = self.local.c()
+        self.assertEqual(c.execute("SELECT sell_price FROM products WHERE id=?", (self.product_id,)).fetchone()["sell_price"], 275)
+        self.assertEqual(c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",
+                                   (self.branch_id, self.product_id)).fetchone()["qty"], 12)
+        self.assertEqual(c.execute("SELECT value FROM settings WHERE key='receipt_footer'").fetchone()["value"], "Cloud updated")
         c.close()
 
 
