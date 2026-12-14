@@ -70,7 +70,6 @@ class CloudReplayTests(unittest.TestCase):
         c = self.db.c()
         c.execute("INSERT INTO branches(id,name,code,active) VALUES(7,'Nakuru','NAKURU01',1)")
         c.execute("INSERT INTO products(id,name,sell_price,active) VALUES(22,'Test Product',100,1)")
-        c.execute("INSERT INTO branch_stock(branch_id,product_id,qty) VALUES(7,22,8)")
         c.execute("INSERT INTO settings(key,value,updated_at,updated_by) VALUES('receipt_footer','Cloud receipt','2026-12-14',NULL)")
         c.execute("INSERT INTO settings(key,value,updated_at,updated_by) VALUES('mpesa_access_token','secret','2026-12-14',NULL)")
         c.commit()
@@ -193,6 +192,10 @@ class CloudReplayTests(unittest.TestCase):
 
 
     def test_authenticated_master_data_export_is_branch_scoped_and_excludes_secrets(self):
+        c = self.db.c()
+        c.execute("INSERT INTO branch_stock(branch_id,product_id,qty) VALUES(7,22,8)")
+        c.commit()
+        c.close()
         package = server.export_master_data(
             self.db, self.token,
             {"device_id": self.device_id, "branch_code": "NAKURU01", "protocol_version": 1},
