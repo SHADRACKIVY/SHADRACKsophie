@@ -847,13 +847,20 @@ def dashboard(branch_id=None):
 
 def live_monitoring(branch_id=None):
     c=db.c(); nowdt=now()
-    # "Active Users" is the number of enabled user accounts, not the number
-    # of login events, browser sessions, or devices. Logging out and back in
-    # must never change this account count.
-    user_scope=' AND branch_id=?' if branch_id is not None else ''
-    user_args=(int(branch_id),) if branch_id is not None else ()
+    # "Active Users" means people recently using MONTEZ, not every enabled
+    # account or every session ever created. The web app refreshes this presence
+    # timestamp only after real user interaction; stale/idle sessions age out.
+    c.execute('''CREATE TABLE IF NOT EXISTS user_presence (
+        user_id INTEGER PRIMARY KEY,
+        branch_id INTEGER,
+        last_seen REAL NOT NULL
+    )''')
+    online_cutoff=dt.datetime.now(dt.timezone.utc).timestamp()-90
+    user_scope=' AND up.branch_id=?' if branch_id is not None else ''
+    user_args=(online_cutoff,int(branch_id)) if branch_id is not None else (online_cutoff,)
     active_users=c.execute(
-        'SELECT COUNT(DISTINCT id) n FROM users WHERE active=1'+user_scope,
+        'SELECT COUNT(DISTINCT up.user_id) n FROM user_presence up '
+        'JOIN users u ON u.id=up.user_id WHERE u.active=1 AND up.last_seen>=?'+user_scope,
         user_args
     ).fetchone()['n']
     today=nowdt.strftime('%Y-%m-%d')
