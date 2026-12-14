@@ -31,6 +31,19 @@ _DELETE_ORDER = (
     "role_permissions", "permissions", "users", "branches", "products",
 )
 
+SAFE_SETTINGS = {
+    "business_name", "business_subtitle", "business_phone", "business_address",
+    "business_website", "business_tax_pin", "business_branch_name",
+    "receipt_footer", "report_footer", "currency", "default_unit",
+    "expense_categories", "default_reorder_level", "allow_credit_sales",
+    "require_mpesa_code", "max_payment_transactions", "report_default_days",
+    "performance_basis", "performance_green_threshold_pct",
+    "role_admin_label", "role_management_label", "role_sales_label",
+}
+MASTER_REFRESH_TABLES = (
+    "products", "suppliers", "permissions", "role_permissions",
+    "user_permissions", "settings", "branch_stock",
+)
 def _ident(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
         raise ValueError("Unsafe SQLite identifier.")
@@ -381,6 +394,165 @@ def mark_events_acknowledged(db: Any, event_ids: Iterable[str]) -> int:
         conn.close()
 
 
+
+
+def apply_master_data_refresh(db: Any, package: dict[str, Any]) -> dict[str, Any]:
+    """Safely merge cloud-owned reference data into an idle, provisioned branch DB."""
+    if getattr(db, "is_postgres", True):
+        raise RuntimeError("Master-data refresh is allowed only into local SQLite.")
+    if not isinstance(package, dict):
+        raise ValueError("The master-data refresh package is malformed.")
+    branch = package.get("branch") or {}
+    tables = package.get("tables") or {}
+    if int(package.get("protocol_version") or 0) != PROTOCOL_VERSION:
+        raise ValueError("The cloud and branch sync protocol versions do not match.")
+    if not isinstance(tables, dict) or not all(
+        isinstance(tables.get(name, []), list) for name in MASTER_REFRESH_TABLES
+    ):
+        raise ValueError("The master-data refresh tables are malformed.")
+
+    conn = db.c()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        device = conn.execute(
+            "SELECT branch_code,device_id,remote_branch_id FROM montez_sync_device WHERE singleton=1"
+        ).fetchone()
+        if not device or not device["remote_branch_id"]:
+            raise ValueError("This branch device has not completed cloud enrollment.")
+        if (
+            str(device["branch_code"]).upper() != str(branch.get("code") or "").upper()
+            or str(device["device_id"]) != str(package.get("device_id") or "")
+            or int(device["remote_branch_id"]) != int(branch.get("id") or 0)
+        ):
+            raise PermissionError("The master-data refresh belongs to a different branch device.")
+        pending = int(conn.execute(
+            "SELECT COUNT(*) AS n FROM montez_sync_outbox WHERE acknowledged_at IS NULL"
+        ).fetchone()["n"] or 0)
+        if pending:
+            conn.rollback()
+            return {"status": "deferred", "pending": pending, "updated_rows": {}}
+
+        conn.execute("UPDATE montez_sync_state SET capture_enabled=0 WHERE singleton=1")
+        # These are authoritative cloud snapshots. Clear only metadata tables;
+        # preserve products/suppliers and all local business transactions.
+        conn.execute("DELETE FROM user_permissions")
+        conn.execute("DELETE FROM role_permissions")
+        conn.execute("DELETE FROM permissions")
+        placeholders = ",".join("?" for _ in SAFE_SETTINGS)
+        conn.execute(
+            f"DELETE FROM settings WHERE key IN ({placeholders})",
+            tuple(SAFE_SETTINGS),
+        )
+        conn.execute(
+            "DELETE FROM branch_stock WHERE branch_id=?",
+            (int(branch["id"]),),
+        )
+
+        updated_rows: dict[str, int] = {}
+        for table in MASTER_REFRESH_TABLES:
+            rows = tables.get(table, [])
+            if table == "settings":
+                rows = [
+                    row for row in rows
+                    if isinstance(row, dict) and row.get("key") in SAFE_SETTINGS
+                ]
+            elif table == "branch_stock":
+                rows = [
+                    row for row in rows
+                    if isinstance(row, dict) and int(row.get("branch_id") or 0) == int(branch["id"])
+                ]
+            if not rows:
+                updated_rows[table] = 0
+                continue
+
+            info = conn.execute(f"PRAGMA table_info({_ident(table)})").fetchall()
+            allowed = {str(col["name"]) for col in info}
+            primary_keys = [
+                str(col["name"])
+                for col in sorted(info, key=lambda col: int(col["pk"] or 0))
+                if int(col["pk"] or 0) > 0
+            ]
+            if not primary_keys:
+                raise ValueError(f"Local master-data table {table} has no primary key.")
+            count = 0
+            for row in rows:
+                if not isinstance(row, dict) or not set(row).issubset(allowed):
+                    raise ValueError(f"Cloud rows for {table} do not match this MONTEZ version.")
+                columns = list(row.keys())
+                if not columns or not all(key in row for key in primary_keys):
+                    raise ValueError(f"Cloud rows for {table} are missing their primary key.")
+                insert_cols = ", ".join(_ident(name) for name in columns)
+                placeholders = ", ".join("?" for _ in columns)
+                conflict_cols = ", ".join(_ident(name) for name in primary_keys)
+                update_cols = [name for name in columns if name not in primary_keys]
+                if update_cols:
+                    updates = ", ".join(
+                        f"{_ident(name)}=excluded.{_ident(name)}" for name in update_cols
+                    )
+                    conflict_action = f"DO UPDATE SET {updates}"
+                else:
+                    conflict_action = "DO NOTHING"
+                conn.execute(
+                    f"INSERT INTO {_ident(table)} ({insert_cols}) VALUES ({placeholders}) "
+                    f"ON CONFLICT ({conflict_cols}) {conflict_action}",
+                    tuple(row[name] for name in columns),
+                )
+                count += 1
+            updated_rows[table] = count
+
+        conn.execute("""
+            UPDATE montez_sync_state
+            SET capture_enabled=1,last_sync_at=CURRENT_TIMESTAMP,last_sync_error=NULL
+            WHERE singleton=1
+        """)
+        conn.commit()
+        return {"status": "refreshed", "updated_rows": updated_rows}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def refresh_once(db: Any, timeout: int = 12) -> dict[str, Any]:
+    """Download cloud-owned reference data when the branch outbox is empty."""
+    conn = db.c()
+    try:
+        device = conn.execute("SELECT * FROM montez_sync_device WHERE singleton=1").fetchone()
+        if not device or not device["cloud_token"] or not device["api_base_url"]:
+            return {"status": "not-configured", "accepted": 0}
+        payload = {
+            "device_id": str(device["device_id"]),
+            "branch_code": str(device["branch_code"]),
+            "protocol_version": PROTOCOL_VERSION,
+        }
+        request = urllib.request.Request(
+            str(device["api_base_url"]).rstrip("/") + "/api/offline/refresh",
+            data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + str(device["cloud_token"]),
+                "User-Agent": "MONTEZ-Branch-Sync/1",
+            },
+        )
+    finally:
+        conn.close()
+    try:
+        with urllib.request.urlopen(request, timeout=max(3, min(int(timeout), 30))) as response:
+            package = json.loads(response.read().decode("utf-8"))
+        return apply_master_data_refresh(db, package)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        message = str(exc)[:500]
+        conn = db.c()
+        try:
+            conn.execute("UPDATE montez_sync_state SET last_sync_error=? WHERE singleton=1", (message,))
+            conn.commit()
+        finally:
+            conn.close()
+        return {"status": "offline-or-error", "accepted": 0, "error": message}
+
+
 def sync_once(db: Any, timeout: int = 12) -> dict[str, Any]:
     """Push one ordered batch; only cloud-confirmed event IDs are acknowledged."""
     conn = db.c()
@@ -396,23 +568,7 @@ def sync_once(db: Any, timeout: int = 12) -> dict[str, Any]:
         }
         events = pending_events(db, 100)
         if not events:
-            health_request = urllib.request.Request(
-                str(device["api_base_url"]).rstrip("/") + "/health",
-                method="GET",
-                headers={"User-Agent": "MONTEZ-Branch-Sync/1"},
-            )
-            try:
-                with urllib.request.urlopen(health_request, timeout=max(3, min(int(timeout), 30))) as response:
-                    if int(response.status) < 200 or int(response.status) >= 300:
-                        raise RuntimeError("Central MONTEZ health check failed.")
-                conn.execute("UPDATE montez_sync_state SET last_sync_at=CURRENT_TIMESTAMP,last_sync_error=NULL WHERE singleton=1")
-                conn.commit()
-                return {"status": "online", "accepted": 0}
-            except Exception as exc:
-                message = str(exc)[:500]
-                conn.execute("UPDATE montez_sync_state SET last_sync_error=? WHERE singleton=1", (message,))
-                conn.commit()
-                return {"status": "offline", "accepted": 0, "error": message}
+            return refresh_once(db, timeout=timeout)
         payload = dict(config)
         payload["events"] = events
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -448,7 +604,10 @@ def sync_once(db: Any, timeout: int = 12) -> dict[str, Any]:
                 )
             conn.commit()
             return {"status": "conflict", "accepted": accepted, "error": message}
-        return {"status": "synced", "accepted": accepted}
+        refresh = None
+        if not pending_events(db, 1):
+            refresh = refresh_once(db, timeout=timeout)
+        return {"status": "synced", "accepted": accepted, "refresh": refresh}
     finally:
         conn.close()
 
