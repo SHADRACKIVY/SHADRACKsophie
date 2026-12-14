@@ -846,28 +846,16 @@ def dashboard(branch_id=None):
     return {'today_sales':rev,'transactions':s['n'],'expenses':p['v'],'mpesa':mp['v'],'cash':cash['v'],'credit_sales':float(credit_sales or 0),'retail_sales':float(channel_sales['retail_revenue'] or 0),'wholesale_sales':float(channel_sales['wholesale_revenue'] or 0),'retail_units':float(channel_units['retail_units'] or 0),'wholesale_units':float(channel_units['wholesale_units'] or 0),'cash_credit_recoveries':float(cash_credit['v'] or 0),'mpesa_credit_recoveries':float(mp_credit['v'] or 0),'credit_collections':float(credit_collections or 0),'today_cogs':cv,'today_gross_profit':float(all_revenue or 0)-cv,'cogs_lines':int(cogs['n'] or 0),'cogs_missing_lines':int(cogs['missing'] or 0),'cogs_estimated_lines':int(cogs['estimated'] or 0),'stock_value':stock['v'],'stock_retail_value':stock['retail_v'],'stock_units':stock['units'],'low_stock':stock['low'] or 0}
 
 def live_monitoring(branch_id=None):
-    c=db.c(); nowdt=now(); cutoff=(dt.datetime.now(dt.timezone.utc).timestamp()-int(float(get_setting('idle_timeout_minutes','60'))*60))
-    # Count distinct, valid user accounts online, not session tokens. One person
-    # may have multiple browser/device sessions; inactive or deleted accounts
-    # must never inflate the dashboard figure.
-    online_user_ids=set()
-    for v in SESSIONS.values():
-        if not isinstance(v,dict):
-            continue
-        last=v.get('last_activity',0)
-        uid=v.get('uid')
-        if last>=cutoff and uid is not None:
-            online_user_ids.add(int(uid))
-    if online_user_ids:
-        placeholders=','.join('?' for _ in online_user_ids)
-        user_scope=' AND branch_id=?' if branch_id is not None else ''
-        user_args=tuple(sorted(online_user_ids)) + ((int(branch_id),) if branch_id is not None else ())
-        active_users=c.execute(
-            'SELECT COUNT(DISTINCT id) n FROM users WHERE active=1 AND id IN ('+placeholders+')'+user_scope,
-            user_args
-        ).fetchone()['n']
-    else:
-        active_users=0
+    c=db.c(); nowdt=now()
+    # "Active Users" is the number of enabled user accounts, not the number
+    # of login events, browser sessions, or devices. Logging out and back in
+    # must never change this account count.
+    user_scope=' AND branch_id=?' if branch_id is not None else ''
+    user_args=(int(branch_id),) if branch_id is not None else ()
+    active_users=c.execute(
+        'SELECT COUNT(DISTINCT id) n FROM users WHERE active=1'+user_scope,
+        user_args
+    ).fetchone()['n']
     today=nowdt.strftime('%Y-%m-%d')
     scope=' AND branch_id=?' if branch_id is not None else ''
     args=(today,int(branch_id)) if branch_id is not None else (today,)
