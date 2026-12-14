@@ -93,7 +93,26 @@ def ensure_schema(db: Any) -> None:
 def _export_branch(conn: Any, branch_id: int, user: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     tables: dict[str, list[dict[str, Any]]] = {}
     tables["branches"] = _rows(conn, "SELECT * FROM branches WHERE id=?", (branch_id,))
-    tables["users"] = [_json_value_row(user)]
+    branch_users = _rows(conn, """
+        SELECT * FROM users
+        WHERE id=? OR branch_id=? OR id IN (
+            SELECT user_id FROM sales WHERE branch_id=?
+            UNION SELECT user_id FROM purchases WHERE branch_id=?
+            UNION SELECT user_id FROM expenses WHERE branch_id=?
+            UNION SELECT user_id FROM stock_movements WHERE branch_id=?
+            UNION SELECT cp.user_id FROM credit_payments cp
+                JOIN credit_accounts ca ON ca.id=cp.credit_id
+                JOIN sales sa ON sa.id=ca.sale_id
+                WHERE sa.branch_id=?
+        )
+        ORDER BY id
+    """, (int(user["id"]), branch_id, branch_id, branch_id, branch_id, branch_id, branch_id))
+    # Preserve historic staff names for reports, but only the enrolling operator
+    # can sign in on this single-user branch computer.
+    for branch_user in branch_users:
+        if int(branch_user["id"]) != int(user["id"]):
+            branch_user["active"] = 0
+    tables["users"] = branch_users
     tables["products"] = _rows(conn, "SELECT * FROM products ORDER BY id")
     tables["customers"] = _rows(conn, """
         SELECT * FROM customers
@@ -135,7 +154,10 @@ def _export_branch(conn: Any, branch_id: int, user: dict[str, Any]) -> dict[str,
     tables["role_permissions"] = _rows(conn, "SELECT * FROM role_permissions ORDER BY role,key")
     tables["user_permissions"] = _rows(conn, "SELECT * FROM user_permissions WHERE user_id=? ORDER BY key", (int(user["id"]),))
     settings = _rows(conn, "SELECT * FROM settings ORDER BY key")
-    tables["settings"] = [row for row in settings if row.get("key") in SAFE_SETTINGS]
+    tables["settings"] = [
+        {**row, "updated_by": None}
+        for row in settings if row.get("key") in SAFE_SETTINGS
+    ]
     # Do not carry M-Pesa API secrets, callbacks, subscription tokens, or AI keys
     # into a branch-local SQLite file. Online payment verification remains online.
     tables["settings"].append({
