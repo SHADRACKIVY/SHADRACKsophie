@@ -44,8 +44,8 @@ HOST = '0.0.0.0'
 PORT = int(os.environ.get('KAKA_PORT', '5000'))
 SECURE_COOKIE = (os.environ.get('MONTEZ_SECURE_COOKIE') or os.environ.get('KAKA_SECURE_COOKIE', '0')) == '1'
 COOKIE_SUFFIX = '; Secure' if SECURE_COOKIE else ''
-SESSIONS = {}
-CSRF = {}
+SESSIONS = core.persistent_store('web_sessions')
+CSRF = core.persistent_store('csrf_tokens')
 
 ROLE_LABELS = {
     'ADMIN': 'ADMINISTRATOR / DEVELOPER',
@@ -250,7 +250,8 @@ def session_user(handler, touch=True):
     # Sessions remain protected by explicit logout, active-user checks and permissions.
     current_ts = time.time()
     if touch:
-        SESSIONS[token]['last_activity'] = current_ts
+        entry['last_activity'] = current_ts
+        SESSIONS[token] = entry
     c = core.db.c(); r = c.execute('SELECT * FROM users WHERE id=? AND active=1', (int(entry['uid']),)).fetchone(); c.close()
     return dict(r) if r else None
 
