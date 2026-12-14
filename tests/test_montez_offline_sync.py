@@ -59,6 +59,7 @@ class OfflineOutboxTests(unittest.TestCase):
         self.assertEqual([event["local_seq"] for event in events], sorted(event["local_seq"] for event in events))
         self.assertEqual(events[0]["payload"]["total"], 1200)
         self.assertEqual(events[1]["payload"]["total"], 1300)
+        self.assertEqual(events[1]["before_payload"]["total"], 1200)
         self.assertEqual(events[2]["payload"]["receipt_no"], "MZ-001")
         self.assertTrue(all(event["branch_code"] == "NAKURU01" for event in events))
 
