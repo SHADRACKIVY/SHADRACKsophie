@@ -1,5 +1,7 @@
 import json
+import os
 import sqlite3
+import tempfile
 import unittest
 
 import montez_offline_sync
@@ -9,11 +11,20 @@ class FakeDB:
     is_postgres = False
 
     def __init__(self):
-        self.conn = sqlite3.connect(":memory:")
-        self.conn.row_factory = sqlite3.Row
+        handle = tempfile.NamedTemporaryFile(prefix="montez-sync-", suffix=".db", delete=False)
+        self.path = handle.name
+        handle.close()
 
     def c(self):
-        return self.conn
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def close(self):
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
 
 
 class OfflineOutboxTests(unittest.TestCase):
@@ -28,7 +39,7 @@ class OfflineOutboxTests(unittest.TestCase):
         self.identity = montez_offline_sync.initialize(self.db, "NAKURU01")
 
     def tearDown(self):
-        self.db.conn.close()
+        self.db.close()
 
     def test_identity_is_stable_and_branch_is_locked(self):
         identity = montez_offline_sync.initialize(self.db, "NAKURU01")
