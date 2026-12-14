@@ -47,6 +47,23 @@ class DB:
             return connect(self.database_url)
         c=sqlite3.connect(self.path,timeout=30); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA journal_mode=WAL'); c.execute('PRAGMA busy_timeout=30000'); return c
     def init(self):
+        # Multiple Vercel containers can cold-start at once. Serialize schema upgrades
+        # with a PostgreSQL session advisory lock to prevent DDL/index deadlocks.
+        if not self.is_postgres:
+            return self._init_schema()
+        from postgres_compat import connect
+        lock_conn=connect(self.database_url)
+        lock_id=72134782410301
+        try:
+            lock_conn.execute(f'SELECT pg_advisory_lock({lock_id}::bigint)')
+            try:
+                return self._init_schema()
+            finally:
+                lock_conn.execute(f'SELECT pg_advisory_unlock({lock_id}::bigint)')
+        finally:
+            lock_conn.close()
+
+    def _init_schema(self):
         # Preserve a pre-migration copy if an existing database needs COGS schema/cost repair.
         if not self.is_postgres and os.path.isfile(self.path) and os.path.getsize(self.path)>0:
             needs_cogs_backup=False
