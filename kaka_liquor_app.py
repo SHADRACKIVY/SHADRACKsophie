@@ -20,6 +20,7 @@ os.environ.setdefault('KAKA_PORT', os.environ.get('MONTEZ_PORT', os.environ.get(
 import kaka_core as core
 import mpesa_integration as mpesa
 import mpesa_recovery as mpesa_recovery
+import montez_offline_sync_server as montez_sync_server
 
 # Local branch runtimes record transaction changes in a durable SQLite outbox.
 # The cloud deployment never enables this capture mode.
@@ -3789,6 +3790,30 @@ class Handler(BaseHTTPRequestHandler):
         global CURRENT_HANDLER
         CURRENT_HANDLER=self
         path=unquote(urlparse(self.path).path)
+        # Machine-to-machine branch enrollment and replay use JSON + a device token.
+        # These routes are intentionally separate from browser sessions/CSRF.
+        if path in ('/api/offline/bootstrap', '/api/offline/sync'):
+            try:
+                if not getattr(core.db, 'is_postgres', False):
+                    return send_json(self, {'error':'Offline cloud synchronization endpoints are available only on the central PostgreSQL service.'}, 503)
+                payload = core.json_body(self)
+                if not isinstance(payload, dict):
+                    return send_json(self, {'error':'Invalid JSON request.'}, 400)
+                if path == '/api/offline/bootstrap':
+                    result = montez_sync_server.create_bootstrap(core.db, payload)
+                    return send_json(self, result, 200)
+                authorization = str(self.headers.get('Authorization') or '')
+                token = authorization[7:].strip() if authorization.lower().startswith('bearer ') else ''
+                result = montez_sync_server.receive_batch(core.db, token, payload)
+                return send_json(self, result, 200)
+            except PermissionError as exc:
+                return send_json(self, {'error':str(exc)}, 403)
+            except (ValueError, KeyError, TypeError) as exc:
+                return send_json(self, {'error':str(exc)}, 400)
+            except Exception as exc:
+                print(f'[MONTEZ OFFLINE SYNC ERROR] {type(exc).__name__}: {exc}', flush=True)
+                traceback.print_exc()
+                return send_json(self, {'error':'Cloud branch synchronization failed safely. No unacknowledged event was marked as delivered.'}, 500)
         # Compatibility for stale browser/PWA JavaScript where a named
         # control shadows form.action and the browser submits to its object name.
         if path.strip('/').lower() in ('[object htmlinputelement]', '[object htmlformelement]'):
