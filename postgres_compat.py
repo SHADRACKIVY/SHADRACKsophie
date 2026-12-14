@@ -83,6 +83,7 @@ def rewrite(sql):
     raw=re.sub(r"GROUP_CONCAT\(\s*(?!DISTINCT\b)([^,]+?)\s*,\s*([^)]+?)\s*\)", _group_concat, raw, flags=re.I)
 
     raw=re.sub(r"\bdate\s*\(\s*([\w.]+)\s*\)",r"CAST(\1 AS DATE)",raw,flags=re.I)
+    raw=re.sub(r"CAST\(([^()]+) AS DATE\)\s+day\b",r'CAST(\1 AS DATE) AS "day"',raw,flags=re.I)
     raw=re.sub(r"\bMAX\s*\(\s*([^(),]+),\s*([^()]+)\)",r"GREATEST(\1,\2)",raw,flags=re.I)
     raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\?\s+COLLATE\s+NOCASE",r"LOWER(\1)=LOWER(?)",raw,flags=re.I)
     raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s+COLLATE\s+NOCASE",r"LOWER(\1)",raw,flags=re.I)
