@@ -42,7 +42,23 @@ def rewrite(sql):
     m=re.match(r"PRAGMA\s+table_info\s*\(\s*(\w+)\s*\)",raw,re.I)
     if m:
         t=m.group(1).replace("'","''")
-        return (f"SELECT ordinal_position AS cid,column_name AS name,data_type AS type,CASE WHEN is_nullable='NO' THEN 1 ELSE 0 END AS notnull,column_default AS dflt_value,ordinal_position AS pk FROM information_schema.columns WHERE table_schema='public' AND table_name='{t}' ORDER BY ordinal_position",False)
+        return (f"""SELECT c.ordinal_position AS cid,c.column_name AS name,c.data_type AS type,
+                       CASE WHEN c.is_nullable='NO' THEN 1 ELSE 0 END AS notnull,
+                       c.column_default AS dflt_value,COALESCE(pk.pk_position,0) AS pk
+                FROM information_schema.columns c
+                LEFT JOIN (
+                    SELECT kcu.column_name,kcu.ordinal_position AS pk_position
+                    FROM information_schema.table_constraints tc
+                    JOIN information_schema.key_column_usage kcu
+                      ON tc.constraint_catalog=kcu.constraint_catalog
+                     AND tc.constraint_schema=kcu.constraint_schema
+                     AND tc.constraint_name=kcu.constraint_name
+                     AND tc.table_name=kcu.table_name
+                    WHERE tc.constraint_type='PRIMARY KEY'
+                      AND tc.table_schema='public' AND tc.table_name='{t}'
+                ) pk ON pk.column_name=c.column_name
+                WHERE c.table_schema='public' AND c.table_name='{t}'
+                ORDER BY c.ordinal_position""",False)
     if re.match(r"PRAGMA\s+integrity_check",raw,re.I):
         return ("SELECT 'ok' AS integrity_check",False)
     if re.match(r"PRAGMA\b",raw,re.I):
