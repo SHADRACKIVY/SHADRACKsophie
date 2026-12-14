@@ -89,11 +89,13 @@ class OfflineOutboxTests(unittest.TestCase):
 
     def test_cloud_master_data_refresh_updates_reference_data_and_removes_stale_permissions(self):
         c = self.db.c()
+        c.execute("UPDATE montez_sync_state SET capture_enabled=0 WHERE singleton=1")
         c.execute("UPDATE montez_sync_device SET remote_branch_id=7 WHERE singleton=1")
         c.execute("INSERT INTO products(id,sku,name,sell_price,active) VALUES(22,'SKU-22','Old Name',100,1)")
         c.execute("INSERT INTO branch_stock(branch_id,product_id,qty) VALUES(7,22,4)")
         c.execute("INSERT INTO permissions(key,label,description) VALUES('OLD','Old','Old')")
         c.execute("INSERT INTO settings(key,value,updated_at) VALUES('receipt_footer','Old','2026-12-13')")
+        c.execute("UPDATE montez_sync_state SET capture_enabled=1 WHERE singleton=1")
         c.commit()
         c.close()
         package = {
