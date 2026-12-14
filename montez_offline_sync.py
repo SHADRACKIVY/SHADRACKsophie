@@ -237,9 +237,15 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
         ).fetchone()
         if already and already["cloud_token"]:
             raise ValueError("This device is already provisioned. Refusing to overwrite its local records.")
-        sales_count = conn.execute("SELECT COUNT(*) AS n FROM sales").fetchone()["n"]
-        if int(sales_count or 0) > 0:
-            raise ValueError("This local database already contains sales. Bootstrap will not overwrite branch transactions.")
+        for protected_table in ("sales", "purchases", "expenses", "stock_movements", "branch_stock"):
+            existing_count = conn.execute(
+                f"SELECT COUNT(*) AS n FROM {_ident(protected_table)}"
+            ).fetchone()["n"]
+            if int(existing_count or 0) > 0:
+                raise ValueError(
+                    "This local database already contains branch activity. "
+                    "Bootstrap will not overwrite existing local transactions or stock."
+                )
         conn.execute("UPDATE montez_sync_state SET capture_enabled=0 WHERE singleton=1")
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute("BEGIN")
