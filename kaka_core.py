@@ -349,6 +349,7 @@ class DB:
         c=self.c()
         if self.is_postgres:
             c.execute('CREATE TABLE IF NOT EXISTS montez_runtime_kv(namespace TEXT NOT NULL,key TEXT NOT NULL,value JSONB NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(namespace,key))')
+            c.execute('CREATE TABLE IF NOT EXISTS montez_business_assets(asset_key TEXT PRIMARY KEY,content BYTEA NOT NULL,content_type TEXT NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())')
             if not c.execute("SELECT 1 FROM pg_proc WHERE proname='total' LIMIT 1").fetchone():
                 c.execute("CREATE AGGREGATE total(double precision) (SFUNC=float8pl, STYPE=double precision, INITCOND='0')")
             c.commit()
