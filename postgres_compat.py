@@ -37,7 +37,6 @@ def rewrite(sql):
         where=f" AND table_name='{m.group(1)}'" if m else ""
         return ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'"+where,False)
     raw=re.sub(r"\bname\s+TEXT\s+NOT\s+NULL\s+COLLATE\s+NOCASE\s+UNIQUE","name CITEXT NOT NULL UNIQUE",raw,flags=re.I)
-    raw=re.sub(r"\bCOLLATE\s+NOCASE\b","",raw,flags=re.I)
     raw=re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b","BIGSERIAL PRIMARY KEY",raw,flags=re.I)
     raw=re.sub(r"\bREAL\b","DOUBLE PRECISION",raw,flags=re.I)
     ignore=bool(re.search(r"INSERT\s+OR\s+IGNORE\s+INTO",raw,re.I))
@@ -50,7 +49,15 @@ def rewrite(sql):
             key="id" if "id" in cols else cols[0]
             vals=[c for c in cols if c.lower()!=key.lower()]
             raw=raw.rstrip(";")+" ON CONFLICT ("+key+") DO UPDATE SET "+", ".join(c+"=EXCLUDED."+c for c in vals)
+    raw=re.sub(r"date\s*\(\s*'now'\s*,\s*'-13 day'\s*,\s*'localtime'\s*\)", "(NOW() AT TIME ZONE 'Africa/Nairobi')::date - INTERVAL '13 day'", raw, flags=re.I)
+    raw=re.sub(r"date\s*\(\s*'now'\s*,\s*'localtime'\s*\)", "(NOW() AT TIME ZONE 'Africa/Nairobi')::date", raw, flags=re.I)
+    raw=re.sub(r"date\s*\(\s*\?\s*,\s*'\+1 month'\s*\)", "(CAST(? AS DATE) + INTERVAL '1 month')::date", raw, flags=re.I)
     raw=re.sub(r"\bdate\s*\(\s*([\w.]+)\s*\)",r"CAST(\1 AS DATE)",raw,flags=re.I)
+    raw=re.sub(r"\bMAX\s*\(\s*([^(),]+),\s*([^()]+)\)",r"GREATEST(\1,\2)",raw,flags=re.I)
+    raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\?\s+COLLATE\s+NOCASE",r"LOWER(\1)=LOWER(?)",raw,flags=re.I)
+    raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s+COLLATE\s+NOCASE",r"LOWER(\1)",raw,flags=re.I)
+    raw=re.sub(r"\bCOLLATE\s+NOCASE\b","",raw,flags=re.I)
+    raw=re.sub(r"\bLIKE\b","ILIKE",raw,flags=re.I)
     m=re.match(r"INSERT\s+INTO\s+(\w+)",raw,re.I)
     ret=bool(m and m.group(1).lower() in AUTO_ID and "RETURNING" not in raw.upper())
     if ignore and "ON CONFLICT" not in raw.upper(): raw=raw.rstrip(";")+" ON CONFLICT DO NOTHING"
