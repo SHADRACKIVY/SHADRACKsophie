@@ -21,6 +21,21 @@ import kaka_core as core
 import mpesa_integration as mpesa
 import mpesa_recovery as mpesa_recovery
 
+# Local branch runtimes record transaction changes in a durable SQLite outbox.
+# The cloud deployment never enables this capture mode.
+if os.environ.get('MONTEZ_OFFLINE_MODE', '').strip() == '1':
+    import montez_offline_sync
+    _montez_sync_identity = montez_offline_sync.initialize(
+        core.db, os.environ.get('MONTEZ_BRANCH_CODE', '')
+    )
+    print(
+        '[MONTEZ OFFLINE] Branch outbox ready: '
+        + _montez_sync_identity['branch_code']
+        + ' / device '
+        + _montez_sync_identity['device_id'],
+        flush=True,
+    )
+
 # Cloud safety: require a private admin password on first deployment.
 _admin_password = (os.environ.get('MONTEZ_INITIAL_ADMIN_PASSWORD') or os.environ.get('KAKA_INITIAL_ADMIN_PASSWORD', '')).strip()
 try:
