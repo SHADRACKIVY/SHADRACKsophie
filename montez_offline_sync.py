@@ -396,9 +396,23 @@ def sync_once(db: Any, timeout: int = 12) -> dict[str, Any]:
         }
         events = pending_events(db, 100)
         if not events:
-            conn.execute("UPDATE montez_sync_state SET last_sync_at=CURRENT_TIMESTAMP,last_sync_error=NULL WHERE singleton=1")
-            conn.commit()
-            return {"status": "idle", "accepted": 0}
+            health_request = urllib.request.Request(
+                str(device["api_base_url"]).rstrip("/") + "/health",
+                method="GET",
+                headers={"User-Agent": "MONTEZ-Branch-Sync/1"},
+            )
+            try:
+                with urllib.request.urlopen(health_request, timeout=max(3, min(int(timeout), 30))) as response:
+                    if int(response.status) < 200 or int(response.status) >= 300:
+                        raise RuntimeError("Central MONTEZ health check failed.")
+                conn.execute("UPDATE montez_sync_state SET last_sync_at=CURRENT_TIMESTAMP,last_sync_error=NULL WHERE singleton=1")
+                conn.commit()
+                return {"status": "online", "accepted": 0}
+            except Exception as exc:
+                message = str(exc)[:500]
+                conn.execute("UPDATE montez_sync_state SET last_sync_error=? WHERE singleton=1", (message,))
+                conn.commit()
+                return {"status": "offline", "accepted": 0, "error": message}
         payload = dict(config)
         payload["events"] = events
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -463,3 +477,32 @@ def start_sync_worker(db: Any, interval_seconds: int = 20) -> None:
                     pass
             time.sleep(max(10, int(interval_seconds)))
     threading.Thread(target=work, name="montez-offline-sync", daemon=True).start()
+
+
+
+def status(db: Any) -> dict[str, Any]:
+    """Return a safe local sync status summary for the signed-in branch user."""
+    conn = db.c()
+    try:
+        device = conn.execute(
+            "SELECT branch_code,device_id,cloud_token,api_base_url FROM montez_sync_device WHERE singleton=1"
+        ).fetchone()
+        state = conn.execute(
+            "SELECT last_sync_at,last_sync_error FROM montez_sync_state WHERE singleton=1"
+        ).fetchone()
+        pending = int(conn.execute(
+            "SELECT COUNT(*) AS n FROM montez_sync_outbox WHERE acknowledged_at IS NULL"
+        ).fetchone()["n"] or 0)
+        configured = bool(device and device["cloud_token"] and device["api_base_url"])
+        connected = bool(configured and state and state["last_sync_at"] and not state["last_sync_error"])
+        return {
+            "mode": "LOCAL",
+            "configured": configured,
+            "connected": connected,
+            "branch_code": str(device["branch_code"]) if device else "",
+            "pending": pending,
+            "last_sync_at": str(state["last_sync_at"]) if state and state["last_sync_at"] else None,
+            "error": str(state["last_sync_error"])[:240] if state and state["last_sync_error"] else None,
+        }
+    finally:
+        conn.close()
