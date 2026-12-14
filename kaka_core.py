@@ -36,12 +36,19 @@ def send_bytes(h, raw, content_type, filename, disposition='attachment'):
     h.send_response(200); h.send_header('Content-Type',content_type); h.send_header('Content-Length',str(len(raw))); h.send_header('Content-Disposition',f'{disposition}; filename="{filename}"'); h.end_headers(); h.wfile.write(raw)
 
 class DB:
-    def __init__(self,path=DB_PATH): self.path=path; self.init()
+    def __init__(self,path=DB_PATH):
+        self.path=path
+        self.database_url=os.environ.get('DATABASE_URL','').strip()
+        self.is_postgres=bool(self.database_url)
+        self.init()
     def c(self):
+        if self.is_postgres:
+            from postgres_compat import connect
+            return connect(self.database_url)
         c=sqlite3.connect(self.path,timeout=30); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA journal_mode=WAL'); c.execute('PRAGMA busy_timeout=30000'); return c
     def init(self):
         # Preserve a pre-migration copy if an existing database needs COGS schema/cost repair.
-        if os.path.isfile(self.path) and os.path.getsize(self.path)>0:
+        if not self.is_postgres and os.path.isfile(self.path) and os.path.getsize(self.path)>0:
             needs_cogs_backup=False
             try:
                 probe=sqlite3.connect(self.path)
@@ -64,7 +71,10 @@ class DB:
                 src=sqlite3.connect(self.path); dst=sqlite3.connect(backup_path)
                 try: src.backup(dst)
                 finally: dst.close(); src.close()
-        c=self.c(); c.executescript('''
+        c=self.c()
+        if self.is_postgres:
+            c.execute('CREATE EXTENSION IF NOT EXISTS citext')
+        c.executescript('''
         CREATE TABLE IF NOT EXISTS branches(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,code TEXT UNIQUE,location TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS branch_mpesa_settings(branch_id INTEGER PRIMARY KEY REFERENCES branches(id) ON DELETE CASCADE,enabled TEXT NOT NULL DEFAULT 'NO',environment TEXT NOT NULL DEFAULT 'production',shortcode TEXT NOT NULL DEFAULT '',shortcode_type TEXT NOT NULL DEFAULT 'PAYBILL',consumer_key TEXT NOT NULL DEFAULT '',consumer_secret TEXT NOT NULL DEFAULT '',passkey TEXT NOT NULL DEFAULT '',callback_base_url TEXT NOT NULL DEFAULT '',account_reference_prefix TEXT NOT NULL DEFAULT 'MONTEZ',transaction_desc TEXT NOT NULL DEFAULT 'MONTEZ LIQUOR',updated_at TEXT NOT NULL,updated_by INTEGER REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT UNIQUE NOT NULL,full_name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('ADMIN','SALES')),access_role TEXT NOT NULL DEFAULT 'SALES',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,branch_id INTEGER REFERENCES branches(id),home_branch_id INTEGER REFERENCES branches(id));
@@ -337,6 +347,11 @@ class DB:
             c.execute("INSERT INTO settings(key,value,updated_at,updated_by) VALUES('management_product_registration_v1','1',?,NULL)",(t,))
         c.commit(); c.close()
         c=self.c()
+        if self.is_postgres:
+            c.execute('CREATE TABLE IF NOT EXISTS montez_runtime_kv(namespace TEXT NOT NULL,key TEXT NOT NULL,value JSONB NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(namespace,key))')
+            if not c.execute("SELECT 1 FROM pg_proc WHERE proname='total' LIMIT 1").fetchone():
+                c.execute("CREATE AGGREGATE total(double precision) (SFUNC=float8pl, STYPE=double precision, INITCOND='0')")
+            c.commit()
         try:
             cols={r['name'] for r in c.execute('PRAGMA table_info(pending_payment_batches)').fetchall()}
             if 'batch_ref' not in cols:
