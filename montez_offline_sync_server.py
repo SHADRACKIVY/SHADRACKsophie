@@ -97,6 +97,8 @@ def _export_branch(conn: Any, branch_id: int, user: dict[str, Any]) -> dict[str,
         SELECT * FROM users
         WHERE id=? OR branch_id=? OR id IN (
             SELECT user_id FROM sales WHERE branch_id=?
+            UNION SELECT sp.user_id FROM sale_payments sp
+                JOIN sales ss ON ss.id=sp.sale_id WHERE ss.branch_id=?
             UNION SELECT user_id FROM purchases WHERE branch_id=?
             UNION SELECT user_id FROM expenses WHERE branch_id=?
             UNION SELECT user_id FROM stock_movements WHERE branch_id=?
