@@ -237,7 +237,7 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
         ).fetchone()
         if already and already["cloud_token"]:
             raise ValueError("This device is already provisioned. Refusing to overwrite its local records.")
-        for protected_table in ("sales", "purchases", "expenses", "stock_movements", "branch_stock"):
+        for protected_table in ("branches", "products", "customers", "sales", "purchases", "expenses", "stock_movements", "branch_stock"):
             existing_count = conn.execute(
                 f"SELECT COUNT(*) AS n FROM {_ident(protected_table)}"
             ).fetchone()["n"]
@@ -246,9 +246,11 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
                     "This local database already contains branch activity. "
                     "Bootstrap will not overwrite existing local transactions or stock."
                 )
-        conn.execute("UPDATE montez_sync_state SET capture_enabled=0 WHERE singleton=1")
+        # Foreign-key mode must be changed outside a transaction in SQLite.
+        conn.commit()
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute("BEGIN")
+        conn.execute("UPDATE montez_sync_state SET capture_enabled=0 WHERE singleton=1")
         for table in _DELETE_ORDER:
             conn.execute(f"DELETE FROM {_ident(table)}")
         # Settings are merged from a safe allow-list; secrets are never imported.
@@ -311,8 +313,8 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
             else:
                 conn.execute("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)", (table, high))
         conn.execute("UPDATE montez_sync_state SET capture_enabled=1,last_sync_error=NULL WHERE singleton=1")
-        conn.execute("PRAGMA foreign_keys=ON")
         conn.commit()
+        conn.execute("PRAGMA foreign_keys=ON")
         return {"branch_code": code, "branch_name": branch.get("name"), "username": user.get("username")}
     except Exception:
         conn.rollback()
@@ -322,6 +324,10 @@ def import_bootstrap_file(db: Any, path: str) -> dict[str, Any]:
             pass
         raise
     finally:
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+        except Exception:
+            pass
         conn.close()
 
 
