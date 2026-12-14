@@ -1,4 +1,3 @@
-import json
 import os
 import sqlite3
 import tempfile
@@ -58,9 +57,9 @@ class OfflineOutboxTests(unittest.TestCase):
         events = montez_offline_sync.pending_events(self.db)
         self.assertEqual([event["operation"] for event in events], ["UPSERT", "UPSERT", "DELETE"])
         self.assertEqual([event["local_seq"] for event in events], sorted(event["local_seq"] for event in events))
-        self.assertEqual(json.loads(events[0]["payload"])["total"], 1200)
-        self.assertEqual(json.loads(events[1]["payload"])["total"], 1300)
-        self.assertEqual(json.loads(events[2]["payload"])["receipt_no"], "MZ-001")
+        self.assertEqual(events[0]["payload"]["total"], 1200)
+        self.assertEqual(events[1]["payload"]["total"], 1300)
+        self.assertEqual(events[2]["payload"]["receipt_no"], "MZ-001")
         self.assertTrue(all(event["branch_code"] == "NAKURU01" for event in events))
 
     def test_composite_primary_key_is_preserved(self):
@@ -70,7 +69,7 @@ class OfflineOutboxTests(unittest.TestCase):
         c.close()
         event = montez_offline_sync.pending_events(self.db)[0]
         self.assertEqual(event["row_key"], "7:22")
-        self.assertEqual(json.loads(event["payload"]), {"branch_id": 7, "product_id": 22, "qty": 14})
+        self.assertEqual(event["payload"], {"branch_id": 7, "product_id": 22, "qty": 14})
 
     def test_capture_can_be_paused_during_provisioning(self):
         montez_offline_sync.set_capture_enabled(self.db, False)
