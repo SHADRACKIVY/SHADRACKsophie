@@ -1,7 +1,16 @@
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $launcherPath = Join-Path $repoRoot "RUN_MONTEZ_OFFLINE.ps1"
-$requiredFiles = @("kaka_liquor_app.py", "kaka_core.py", "postgres_compat.py", "persistent_store.py")
+$requiredFiles = @(
+    "kaka_liquor_app.py",
+    "kaka_core.py",
+    "postgres_compat.py",
+    "persistent_store.py",
+    "mpesa_integration.py",
+    "mpesa_recovery.py",
+    "montez_offline_sync.py",
+    "montez_offline_sync_server.py"
+)
 foreach ($file in $requiredFiles) {
     if (!(Test-Path (Join-Path $repoRoot $file))) {
         throw "Missing MONTEZ application file: $file. Run the installer from the MONTEZ application folder."
@@ -66,5 +75,5 @@ Write-Host "Database folder: $dataDir"
 Write-Host "Backup folder:   $(Join-Path $dataDir 'backups')"
 Write-Host "Desktop shortcut: $shortcutPath"
 Write-Host ""
-Write-Host "The local app uses SQLite on this computer and does not need internet to run." -ForegroundColor Cyan
-Write-Host "This setup step does not yet synchronize local transactions with Vercel/Neon."
+Write-Host "The local app uses SQLite on this computer. It can trade without internet after the first online branch setup." -ForegroundColor Cyan
+Write-Host "The first launch needs internet once to download this branch's cloud records and register this device."
