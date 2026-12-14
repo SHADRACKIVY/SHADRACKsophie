@@ -2,7 +2,7 @@
 
 ## How it works
 
-MONTEZ is designed to keep one primary Windows computer at each branch. The branch computer runs the existing MONTEZ application against its own SQLite database. The central service uses PostgreSQL. After the device is enrolled and provisioned once while online, the local app can open and record supported branch transactions without internet.
+MONTEZ is designed to keep one primary Windows computer at each branch. The branch computer runs the MONTEZ application against its own SQLite database. The central service uses PostgreSQL. After the device is enrolled and provisioned once while online, the local app can open and record supported branch transactions without internet.
 
 When internet is available, a background worker checks in about every 20 seconds. It uploads branch transactions in order and marks them delivered only after the cloud confirms their event IDs. Repeated uploads are deduplicated by the cloud. When the local outbox is empty, the device refreshes cloud-owned reference data such as products, suppliers, permissions, receipt settings and that branch's stock.
 
@@ -12,27 +12,27 @@ Prerequisites:
 
 - Windows 10 or 11.
 - Python 3.10 or newer.
-- A complete local copy of the MONTEZ application repository, including \`requirements.txt\`.
+- The complete MONTEZ Windows runtime ZIP supplied by the release.
 - A registered, active branch with its unique branch code.
 - Internet access during installation and first-time branch enrolment.
 
-Run \`INSTALL_MONTEZ_OFFLINE.ps1\` from the application folder. The installer creates a dedicated Python virtual environment under:
+Extract the ZIP into a normal folder, then double-click INSTALL_MONTEZ_OFFLINE.cmd. Keep the computer online while the installer creates a dedicated Python environment under:
 
     %LOCALAPPDATA%\MONTEZ_LIQUOR\venv\
 
-It installs and checks the packages listed in \`requirements.txt\`, then creates a desktop shortcut for the branch. This initial dependency installation requires internet access. Once it completes, the local Python runtime and its packages remain on the computer, so launching the local application does not need internet.
+The installer installs and checks the packages listed in requirements.txt and creates a desktop shortcut for the branch. This first dependency installation requires internet access. Once it completes, the installed Python runtime and packages remain on the computer, so starting the local application does not require internet.
 
 The installer creates the local data directory under:
 
     %LOCALAPPDATA%\MONTEZ_LIQUOR_DATA\<BRANCH_CODE>\
 
-The branch operator signs in with their active online MONTEZ username and password and the branch code during first-time enrolment. The bootstrap process downloads the branch's permitted data and creates a device credential. Keep that credential private. Only one active offline device is currently allowed per branch.
+The branch operator signs in with their active MONTEZ online username and password and enters the registered branch code during first-time enrolment. The bootstrap process downloads the branch's permitted data and creates a device credential. Keep that credential private. Only one active offline device is currently allowed per branch.
 
 The local application opens at:
 
     http://127.0.0.1:5007
 
-Keep the application process running while the branch is trading. Do not copy one branch's database over another branch's computer. Do not delete or replace an existing local \`kaka_liquor.db\` during an upgrade.
+Keep the application window running while the branch is trading. Do not copy one branch's database over another branch's computer. Do not delete or replace an existing local kaka_liquor.db during an upgrade.
 
 ## Local records, backups and synchronization
 
@@ -48,6 +48,8 @@ M-Pesa STK prompts and provider verification, real-time cloud reports, cross-bra
 
 ## Release and safety status
 
-The source branch has automated tests for local outbox capture, cloud authentication, branch isolation, replay protection and end-to-end synchronization. Production rollout is not complete until the new cloud endpoints are deployed, the historical business data is preserved and reconciled, and the actual branch computer passes a disconnected sale followed by successful reconnection and cloud reconciliation.
+The source branch includes automated tests for local outbox capture, cloud authentication, branch isolation, replay protection and the simulated end-to-end flow from a disconnected local sale through cloud acknowledgement and master-data refresh. The Windows installer and launcher are parsed by a Windows PowerShell CI job, which also produces the install ZIP.
+
+Production rollout is not complete until the historic business data is preserved and reconciled, the cloud sync service is promoted, and the actual branch computer passes a disconnected sale followed by successful reconnection and cloud reconciliation.
 
 Do not use an unprovisioned local database for live trading. Do not delete the old Render persistent disk or database during recovery. The hosted website is the central service; offline trading runs from the local Windows branch application.
