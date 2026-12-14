@@ -243,6 +243,72 @@ def create_bootstrap(db: Any, payload: dict[str, Any]) -> dict[str, Any]:
         c.close()
 
 
+
+
+def export_master_data(db: Any, token: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Authorize a device and return the latest cloud-owned reference data for its branch."""
+    ensure_schema(db)
+    if not token:
+        raise PermissionError("A device credential is required.")
+    if int(payload.get("protocol_version") or 0) != 1:
+        raise ValueError("The cloud and branch sync protocol versions do not match.")
+    c = db.c()
+    try:
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        device = c.execute(
+            "SELECT * FROM montez_sync_devices WHERE token_hash=? AND active=1",
+            (digest,),
+        ).fetchone()
+        if not device:
+            raise PermissionError("This branch device is not registered or has been revoked.")
+        if (
+            str(payload.get("device_id") or "") != str(device["device_id"])
+            or str(payload.get("branch_code") or "").upper() != str(device["branch_code"]).upper()
+        ):
+            raise PermissionError("The branch device identity does not match its registered credential.")
+        branch = c.execute(
+            "SELECT id,code,name FROM branches WHERE id=? AND active=1",
+            (int(device["branch_id"]),),
+        ).fetchone()
+        if not branch:
+            raise PermissionError("The registered branch is no longer active.")
+        tables = {
+            "products": _rows(c, "SELECT * FROM products ORDER BY id"),
+            "suppliers": _rows(c, "SELECT * FROM suppliers ORDER BY id"),
+            "permissions": _rows(c, "SELECT * FROM permissions ORDER BY key"),
+            "role_permissions": _rows(c, "SELECT * FROM role_permissions ORDER BY role,key"),
+            "user_permissions": _rows(
+                c, "SELECT * FROM user_permissions WHERE user_id=? ORDER BY key",
+                (int(device["owner_user_id"]),),
+            ),
+            "branch_stock": _rows(
+                c, "SELECT * FROM branch_stock WHERE branch_id=? ORDER BY product_id",
+                (int(device["branch_id"]),),
+            ),
+        }
+        settings = _rows(c, "SELECT * FROM settings ORDER BY key")
+        tables["settings"] = [
+            {**row, "updated_by": None}
+            for row in settings if row.get("key") in SAFE_SETTINGS
+        ]
+        c.execute(
+            "UPDATE montez_sync_devices SET last_seen_at=? WHERE device_id=?",
+            (dt.datetime.now().isoformat(sep=" "), str(device["device_id"])),
+        )
+        c.commit()
+        return {
+            "protocol_version": 1,
+            "device_id": str(device["device_id"]),
+            "branch": {"id": int(branch["id"]), "code": str(branch["code"]), "name": str(branch["name"])},
+            "tables": tables,
+        }
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
 def _primary_key(conn: Any, table: str) -> list[str]:
     info = conn.execute(f"PRAGMA table_info({_q(table)})").fetchall()
     pks = sorted((row for row in info if int(row["pk"] or 0) > 0), key=lambda row: int(row["pk"]))
