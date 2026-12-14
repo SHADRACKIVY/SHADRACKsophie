@@ -1315,7 +1315,7 @@ def home_page(u, query=None):
     if branch_id is not None:
         c=core.db.c(); br=c.execute('SELECT name FROM branches WHERE id=?',(branch_id,)).fetchone(); c.close(); branch_name=br['name'] if br else 'Selected Branch'
     elif role_name(u) in ('ADMIN','MANAGEMENT'): branch_name='All Branches — Company Total'
-    d=core.dashboard(branch_id); live=core.live_monitoring(branch_id); live['active_users']=active_user_count(); chart=daily_chart(branch_id); mp_live=mpesa_live_messages(8,branch_id)
+    d=core.dashboard(branch_id); live=core.live_monitoring(branch_id); live['active_users']=active_user_count(branch_id); chart=daily_chart(branch_id); mp_live=mpesa_live_messages(8,branch_id)
     tstart=f"{now()[:10]} 00:00:00"; tend=f"{now()[:10]} 23:59:59"; pt=core.business_performance(tstart,tend,branch_id)
     mstart=f"{now()[:7]}-01 00:00:00"; mend=f"{now()[:10]} 23:59:59"; pm=core.business_performance(mstart,mend,branch_id)
     def perf_card(p,label):
@@ -1336,24 +1336,27 @@ def home_page(u, query=None):
     return layout(u,'Executive Dashboard',content,'/')
 
 
-def active_user_count():
-    """Count active authenticated sessions; inactivity does not force logout."""
-    count = 0
-    for token, entry in list(SESSIONS.items()):
-        try:
-            c = core.db.c()
-            row = c.execute('SELECT active FROM users WHERE id=?', (int(entry.get('uid', 0)),)).fetchone()
-            c.close()
-            if row and int(row['active']) == 1:
-                count += 1
-            else:
-                SESSIONS.pop(token, None)
-                CSRF.pop(token, None)
-                FLASH.pop(token, None)
-        except Exception:
-            # Keep a live session counted only when its user record is safely verified.
-            pass
-    return count
+def active_user_count(branch_id=None):
+    """Count distinct users with a recent activity heartbeat, never session objects."""
+    c = core.db.c()
+    try:
+        c.execute('''CREATE TABLE IF NOT EXISTS user_presence (
+            user_id INTEGER PRIMARY KEY,
+            branch_id INTEGER,
+            last_seen REAL NOT NULL
+        )''')
+        cutoff = time.time() - 90
+        scope = ' AND up.branch_id=?' if branch_id is not None else ''
+        args = (cutoff, int(branch_id)) if branch_id is not None else (cutoff,)
+        row = c.execute(
+            'SELECT COUNT(DISTINCT up.user_id) n FROM user_presence up '
+            'JOIN users u ON u.id=up.user_id '
+            'WHERE u.active=1 AND up.last_seen>=?' + scope,
+            args
+        ).fetchone()
+        return int(row['n'] or 0)
+    finally:
+        c.close()
 
 
 def low_stock(branch_id=None):
@@ -1933,7 +1936,7 @@ def stock_transfers_page(u, query=None, message=''):
 
 
 def live_page(u, query=None):
-    require_perm_user(u,'LIVE_MONITORING'); branch_id=branch_scope_for(u,query); d=core.live_monitoring(branch_id); d['active_users']=active_user_count(); mp_live=mpesa_live_messages(12,branch_id); selector=branch_scope_selector(u,query,'/live')
+    require_perm_user(u,'LIVE_MONITORING'); branch_id=branch_scope_for(u,query); d=core.live_monitoring(branch_id); d['active_users']=active_user_count(branch_id); mp_live=mpesa_live_messages(12,branch_id); selector=branch_scope_selector(u,query,'/live')
     content=f'''{selector}<section class="card"><div class="section-head"><h2>Live Monitoring</h2><span class="pill">AUTO REFRESH</span></div><div class="grid four"><div class="card metric"><div class="muted">ACTIVE USERS</div><div class="v">{d['active_users']}</div></div><div class="card metric"><div class="muted">TODAY SALES</div><div class="v">{money(d['today_sales'])}</div></div><div class="card metric"><div class="muted">PURCHASES</div><div class="v">{money(d['today_purchases'])}</div></div><div class="card metric"><div class="muted">EXPENSES</div><div class="v">{money(d['today_expenses'])}</div></div><div class="card metric"><div class="muted">M-PESA</div><div class="v">{money(d['mpesa'])}</div></div></div></section><section class="card mpesa-live-card" style="margin-top:14px"><div class="mpesa-live-head"><div><h3 style="margin:0">Live M-Pesa Messages</h3><div class="muted">Incoming Till 1546252 payments and STK updates · refreshed automatically</div></div><span class="pill">LIVE</span></div><div id="mpesa-live-messages">{mpesa_live_messages_html(mp_live)}</div></section><div class="grid two" style="margin-top:14px"><section class="card"><div class="section-head"><h3>Recent Sales</h3><a class="btn" href="/live">REFRESH</a></div>{html_table(['Time','Receipt','Customer','Total','By'],[[esc(r['sold_at']),esc(r['receipt_no']),esc(r['customer']),money(r['total']),esc(r['user_name'])] for r in d['recent_sales']])}</section><section class="card"><h3>Recent Purchases</h3>{html_table(['Time','Purchase','Supplier','Total','By'],[[esc(r['purchased_at']),esc(r['purchase_no']),esc(r['supplier']),money(r['total']),esc(r['user_name'])] for r in d['recent_purchases']])}</section></div>'''; return layout(u,'Live Monitoring',content,'/live')
 
 
