@@ -37,28 +37,28 @@ def _qmark(sql):
 
 def rewrite(sql):
     raw=sql.strip()
-    m=re.match(r"PRAGMA\\s+table_info\\s*\\(\\s*(\\w+)\\s*\\)",raw,re.I)
+    m=re.match(r"PRAGMA\s+table_info\s*\(\s*(\w+)\s*\)",raw,re.I)
     if m:
         t=m.group(1).replace("'","''")
         return (f"SELECT ordinal_position AS cid,column_name AS name,data_type AS type,CASE WHEN is_nullable='NO' THEN 1 ELSE 0 END AS notnull,column_default AS dflt_value,ordinal_position AS pk FROM information_schema.columns WHERE table_schema='public' AND table_name='{t}' ORDER BY ordinal_position",False)
-    if re.match(r"PRAGMA\\s+integrity_check",raw,re.I):
+    if re.match(r"PRAGMA\s+integrity_check",raw,re.I):
         return ("SELECT 'ok' AS integrity_check",False)
-    if re.match(r"PRAGMA\\b",raw,re.I):
+    if re.match(r"PRAGMA\b",raw,re.I):
         return ("SELECT 1 AS pragma_ignored",False)
     if "sqlite_master" in raw.lower():
-        m=re.search(r"\\bname\\s*=\\s*'([^']+)'",raw,re.I)
+        m=re.search(r"\bname\s*=\s*'([^']+)'",raw,re.I)
         where=f" AND table_name='{m.group(1)}'" if m else ""
         return ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'"+where,False)
 
-    raw=re.sub(r"\\bname\\s+TEXT\\s+NOT\\s+NULL\\s+COLLATE\\s+NOCASE\\s+UNIQUE","name CITEXT NOT NULL UNIQUE",raw,flags=re.I)
-    raw=re.sub(r"\\bINTEGER\\s+PRIMARY\\s+KEY\\s+AUTOINCREMENT\\b","BIGSERIAL PRIMARY KEY",raw,flags=re.I)
-    raw=re.sub(r"\\bREAL\\b","DOUBLE PRECISION",raw,flags=re.I)
+    raw=re.sub(r"\bname\s+TEXT\s+NOT\s+NULL\s+COLLATE\s+NOCASE\s+UNIQUE","name CITEXT NOT NULL UNIQUE",raw,flags=re.I)
+    raw=re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b","BIGSERIAL PRIMARY KEY",raw,flags=re.I)
+    raw=re.sub(r"\bREAL\b","DOUBLE PRECISION",raw,flags=re.I)
 
-    ignore=bool(re.search(r"INSERT\\s+OR\\s+IGNORE\\s+INTO",raw,re.I))
-    raw=re.sub(r"INSERT\\s+OR\\s+IGNORE\\s+INTO","INSERT INTO",raw,flags=re.I)
-    if re.search(r"INSERT\\s+OR\\s+REPLACE\\s+INTO",raw,re.I):
-        m=re.search(r"INSERT\\s+OR\\s+REPLACE\\s+INTO\\s+(\\w+)\\s*\\(([^)]+)\\)",raw,re.I)
-        raw=re.sub(r"INSERT\\s+OR\\s+REPLACE\\s+INTO","INSERT INTO",raw,flags=re.I)
+    ignore=bool(re.search(r"INSERT\s+OR\s+IGNORE\s+INTO",raw,re.I))
+    raw=re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO","INSERT INTO",raw,flags=re.I)
+    if re.search(r"INSERT\s+OR\s+REPLACE\s+INTO",raw,re.I):
+        m=re.search(r"INSERT\s+OR\s+REPLACE\s+INTO\s+(\w+)\s*\(([^)]+)\)",raw,re.I)
+        raw=re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO","INSERT INTO",raw,flags=re.I)
         if m:
             cols=[c.strip() for c in m.group(2).split(",")]
             key="id" if "id" in cols else cols[0]
@@ -69,27 +69,27 @@ def rewrite(sql):
                 raw=raw.rstrip(";")+" ON CONFLICT ("+key+") DO NOTHING"
 
     # SQLite's date('now', ...) uses the application's Kenya-local business day.
-    raw=re.sub(r"date\\s*\\(\\s*'now'\\s*,\\s*'-13 day'\\s*,\\s*'localtime'\\s*\\)", "TO_CHAR((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Nairobi')::date - INTERVAL '13 days','YYYY-MM-DD')", raw, flags=re.I)
-    raw=re.sub(r"date\\s*\\(\\s*'now'\\s*,\\s*'localtime'\\s*\\)", "(CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Nairobi')::date", raw, flags=re.I)
-    raw=re.sub(r"date\\s*\\(\\s*\\?\\s*,\\s*'\\+1 month'\\s*\\)", "TO_CHAR(CAST(? AS DATE) + INTERVAL '1 month','YYYY-MM-DD')", raw, flags=re.I)
-    raw=re.sub(r"printf\\(\\s*'%0(\\d+)d'\\s*,\\s*([^)]+)\\)", r"LPAD(CAST(\\2 AS TEXT),\\1,'0')", raw, flags=re.I)
+    raw=re.sub(r"date\s*\(\s*'now'\s*,\s*'-13 day'\s*,\s*'localtime'\s*\)", "TO_CHAR((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Nairobi')::date - INTERVAL '13 days','YYYY-MM-DD')", raw, flags=re.I)
+    raw=re.sub(r"date\s*\(\s*'now'\s*,\s*'localtime'\s*\)", "(CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Nairobi')::date", raw, flags=re.I)
+    raw=re.sub(r"date\s*\(\s*\?\s*,\s*'\+1 month'\s*\)", "TO_CHAR(CAST(? AS DATE) + INTERVAL '1 month','YYYY-MM-DD')", raw, flags=re.I)
+    raw=re.sub(r"printf\(\s*'%0(\d+)d'\s*,\s*([^)]+)\)", r"LPAD(CAST(\2 AS TEXT),\1,'0')", raw, flags=re.I)
 
-    raw=re.sub(r"GROUP_CONCAT\\(\\s*DISTINCT\\s+([^)]+?)\\s*\\)", r"STRING_AGG(DISTINCT CAST(\\1 AS TEXT), ',')", raw, flags=re.I)
+    raw=re.sub(r"GROUP_CONCAT\(\s*DISTINCT\s+([^)]+?)\s*\)", r"STRING_AGG(DISTINCT CAST(\1 AS TEXT), ',')", raw, flags=re.I)
     def _group_concat(match):
         expr=match.group(1).strip()
         separator=match.group(2).strip()
-        expr=re.sub(r"\\b(sl|pl)\\.qty\\b", r"CAST(\\1.qty AS TEXT)", expr, flags=re.I)
+        expr=re.sub(r"\b(sl|pl)\.qty\b", r"CAST(\1.qty AS TEXT)", expr, flags=re.I)
         return "STRING_AGG(CAST("+expr+" AS TEXT), "+separator+")"
-    raw=re.sub(r"GROUP_CONCAT\\(\\s*(?!DISTINCT\\b)([^,]+?)\\s*,\\s*([^)]+?)\\s*\\)", _group_concat, raw, flags=re.I)
+    raw=re.sub(r"GROUP_CONCAT\(\s*(?!DISTINCT\b)([^,]+?)\s*,\s*([^)]+?)\s*\)", _group_concat, raw, flags=re.I)
 
-    raw=re.sub(r"\\bdate\\s*\\(\\s*([\\w.]+)\\s*\\)",r"CAST(\\1 AS DATE)",raw,flags=re.I)
-    raw=re.sub(r"\\bMAX\\s*\\(\\s*([^(),]+),\\s*([^()]+)\\)",r"GREATEST(\\1,\\2)",raw,flags=re.I)
-    raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\\s*=\\s*\\?\\s+COLLATE\\s+NOCASE",r"LOWER(\\1)=LOWER(?)",raw,flags=re.I)
-    raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\\s+COLLATE\\s+NOCASE",r"LOWER(\\1)",raw,flags=re.I)
-    raw=re.sub(r"\\bCOLLATE\\s+NOCASE\\b","",raw,flags=re.I)
-    raw=re.sub(r"\\bLIKE\\b","ILIKE",raw,flags=re.I)
+    raw=re.sub(r"\bdate\s*\(\s*([\w.]+)\s*\)",r"CAST(\1 AS DATE)",raw,flags=re.I)
+    raw=re.sub(r"\bMAX\s*\(\s*([^(),]+),\s*([^()]+)\)",r"GREATEST(\1,\2)",raw,flags=re.I)
+    raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\?\s+COLLATE\s+NOCASE",r"LOWER(\1)=LOWER(?)",raw,flags=re.I)
+    raw=re.sub(r"([A-Za-z_][A-Za-z0-9_.]*)\s+COLLATE\s+NOCASE",r"LOWER(\1)",raw,flags=re.I)
+    raw=re.sub(r"\bCOLLATE\s+NOCASE\b","",raw,flags=re.I)
+    raw=re.sub(r"\bLIKE\b","ILIKE",raw,flags=re.I)
 
-    m=re.match(r"INSERT\\s+INTO\\s+(\\w+)",raw,re.I)
+    m=re.match(r"INSERT\s+INTO\s+(\w+)",raw,re.I)
     ret=bool(m and m.group(1).lower() in AUTO_ID and "RETURNING" not in raw.upper())
     if ignore and "ON CONFLICT" not in raw.upper():
         raw=raw.rstrip(";")+" ON CONFLICT DO NOTHING"
