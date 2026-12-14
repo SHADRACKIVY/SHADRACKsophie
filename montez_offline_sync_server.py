@@ -172,6 +172,8 @@ def create_bootstrap(db: Any, payload: dict[str, Any]) -> dict[str, Any]:
         if id_base + ID_BASE_STRIDE >= MAX_PG_INTEGER:
             raise ValueError("This branch is outside the supported offline ID range. Contact SHADYTECH support.")
         for table in SYNC_TABLES:
+            if table == "branch_stock":
+                continue
             max_row = c.execute(f"SELECT COALESCE(MAX(id),0) AS n FROM {_q(table)}").fetchone()
             if int(max_row["n"] or 0) >= id_base:
                 raise ValueError("Cloud transaction IDs overlap the reserved offline branch range. Offline enrollment has been blocked to protect records.")
@@ -185,13 +187,13 @@ def create_bootstrap(db: Any, payload: dict[str, Any]) -> dict[str, Any]:
         token = secrets.token_urlsafe(36)
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         now = dt.datetime.now().isoformat(sep=" ")
+        tables = _export_branch(c, branch_id, dict(user))
         c.execute("""
             INSERT INTO montez_sync_devices
                 (device_id,branch_id,branch_code,owner_user_id,token_hash,id_base,active,created_at)
             VALUES(?,?,?,?,?,?,1,?)
         """, (device_id, branch_id, branch_code, int(user["id"]), token_hash, id_base, now))
         c.commit()
-        tables = _export_branch(c, branch_id, dict(user))
         return {
             "protocol_version": 1,
             "api_base_url": str(payload.get("api_base_url") or "").rstrip("/"),
