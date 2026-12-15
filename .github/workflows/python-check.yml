@@ -22,7 +22,7 @@ jobs:
           import os, shutil
           shutil.rmtree(os.environ['KAKA_DATA_DIR'], ignore_errors=True)
           import kaka_core as core
-          from kaka_liquor_app import save_purchase, stock_transfer_action, stock_count_adjustment, branch_scope_for, save_user, admin_edit_user, product_price_list_rows
+          from kaka_liquor_app import save_purchase, stock_transfer_action, stock_count_adjustment, branch_scope_for, save_user, admin_edit_user, product_price_list_rows, stock_report_page
           c = core.db.c()
           ts = core.now_str()
           b1 = c.execute("INSERT INTO branches(name,code,created_at,updated_at) VALUES(?,?,?,?)", ("Test Branch A","TSTA",ts,ts)).lastrowid
@@ -188,5 +188,10 @@ jobs:
           report = core.stock_report("2026-11-01 00:00:00","2026-11-30 23:59:59",b2)
           product_row = next(row for row in report if row["sku"]=="TEST-001")
           assert (product_row["opening"],product_row["purchased"],product_row["sold"],product_row["adjustments"],product_row["closing"]) == (80,5,17,-8,60), product_row
-          print("PASS: Branch isolation, opening/purchase/sale/closing reconciliation, COGS/gross profit, transfers, stock counts, settings persistence, permission profiles, role changes and permanent branch assignment.")
+          # Exercise the actual Stock Report page renderer as well as the database report.
+          stock_html = stock_report_page(admin, query={"branch_id":[str(b2)]})
+          assert "DAILY / PERIOD STOCK REPORT" in stock_html, "Stock Report page did not render its own report title."
+          assert "PRODUCT PRICE LIST" in stock_html, "Stock Report page did not render its price list."
+          assert "Executive Dashboard" not in stock_html, "Stock Report route rendered the Dashboard by mistake."
+          print("PASS: Branch isolation, opening/purchase/sale/closing reconciliation, stock report page rendering, COGS/gross profit, transfers, stock counts, settings persistence, permission profiles, role changes and permanent branch assignment.")
           PY
