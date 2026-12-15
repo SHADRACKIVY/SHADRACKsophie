@@ -149,6 +149,13 @@ class DB:
         c.execute('CREATE INDEX IF NOT EXISTS idx_purchase_lines_product_purchase ON purchase_lines(product_id,purchase_id)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_sale_lines_product_sale ON sale_lines(product_id,sale_id)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_movements_product_time_branch ON stock_movements(product_id,movement_time,branch_id)')
+        # Company-wide stock reports filter by movement dates before they can use a branch key.
+        # These date-leading and sale/purchase-line indexes make both company and branch views fast.
+        c.execute('CREATE INDEX IF NOT EXISTS idx_purchases_date_id ON purchases(purchased_at,id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_sales_date_id ON sales(sold_at,id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_purchase_lines_purchase_product ON purchase_lines(purchase_id,product_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_sale_lines_sale_product ON sale_lines(sale_id,product_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_movements_time_product ON stock_movements(movement_time,product_id)')
         # Branch management migration: keep historic sales attributed to the branch at time of sale.
         user_cols={r['name'] for r in c.execute('PRAGMA table_info(users)').fetchall()}
         if 'branch_id' not in user_cols:
