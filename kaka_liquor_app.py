@@ -92,8 +92,20 @@ def esc(v):
     return html.escape('' if v is None else str(v), quote=True)
 
 
+def request_settings():
+    """Load business settings once per request, even before layout() is rendered."""
+    settings = getattr(_REQUEST_SETTINGS, 'values', None)
+    if settings is None:
+        settings = core.get_settings()
+        _REQUEST_SETTINGS.values = settings
+    return settings
+
+
 def money(v):
-    return f"{core.get_setting('currency','KSh')} {float(v or 0):,.2f}"
+    # Stock Report renders thousands of price cells. Never open a database
+    # connection for each formatted currency value.
+    currency = request_settings().get('currency', 'KSh') or 'KSh'
+    return f"{currency} {float(v or 0):,.2f}"
 
 
 def now():
@@ -161,10 +173,7 @@ def range_toolbar(action, fd, ft, td, tt, branch_id=None):
     return form+f'<div class="actions report-presets" style="margin-top:10px;flex-wrap:wrap">{links}</div>'
 
 def setting_label(key, fallback=''):
-    cached=getattr(_REQUEST_SETTINGS,'values',None)
-    if cached is not None:
-        return cached.get(key,fallback) or fallback
-    return core.get_setting(key, fallback) or fallback
+    return request_settings().get(key, fallback) or fallback
 
 def role_display(role):
     return {'ADMIN':setting_label('role_admin_label','ADMINISTRATOR / DEVELOPER'),'MANAGEMENT':setting_label('role_management_label','MANAGEMENT'),'SALES':setting_label('role_sales_label','SALES PERSON')}.get(str(role).upper(), str(role))
@@ -433,10 +442,7 @@ document.addEventListener('reset',function(e){setTimeout(function(){(e.target||d
 
 
 def layout(u, title, content, active='', subtitle='Business control center'):
-    settings=getattr(_REQUEST_SETTINGS,'values',None)
-    if settings is None:
-        settings=core.get_settings()
-        _REQUEST_SETTINGS.values=settings
+    settings=request_settings()
     name=settings.get('business_name',APP_NAME); business_subtitle=settings.get('business_subtitle','Wines and Spirit'); branch=settings.get('business_branch_name',''); role=role_name(u); dashboard_enabled=settings.get('dashboard_enabled','YES')=='YES'
     if role in ('ADMIN','MANAGEMENT'): branch=''
     elif u.get('branch_id'):
@@ -1839,6 +1845,7 @@ def product_price_list_rows(branch_id=None):
 
 
 def stock_report_page(u, form=None, query=None):
+    page_started=time.monotonic()
     require_perm_user(u,'VIEW_STOCK')
     src=query if query is not None else (form or {})
     fd,ft,td,tt,preset=period_from_query(src); start=f'{fd} {ft}:00'; end=f'{td} {tt}:59'
@@ -1853,7 +1860,9 @@ def stock_report_page(u, form=None, query=None):
         raw=(src.get('branch_id') or [''])[0] if isinstance(src.get('branch_id'),list) else src.get('branch_id','')
         branch_id=int(raw) if str(raw).isdigit() else None
         if branch_id is not None and not any(int(b['id'])==branch_id for b in branches): raise PermissionError('You are not authorised to view that branch.')
+    stock_query_started=time.monotonic()
     rows=core.stock_report(start,end,branch_id)
+    stock_query_seconds=time.monotonic()-stock_query_started
     opening_units=sum(float(r.get('opening') or 0) for r in rows)
     purchased_units=sum(float(r.get('purchased') or 0) for r in rows)
     sold_units=sum(float(r.get('sold') or 0) for r in rows)
@@ -1880,7 +1889,9 @@ def stock_report_page(u, form=None, query=None):
         stock_rows.append(stock_row)
     if role=='ADMIN': stock_headers.append('Physical Count (Edit)')
     # A dedicated, easy-to-read price list is shown for every product in the stock report.
+    price_query_started=time.monotonic()
     price_rows=product_price_list_rows(branch_id)
+    price_query_seconds=time.monotonic()-price_query_started
     price_list=html_table(['Product Name','Buying Price (KSh)','Retail Selling Price (KSh)','Wholesale Selling Price (KSh)'],[[esc(r['name']),money(r['buying_price']),money(r['retail_price']),money(r['wholesale_price'])] for r in price_rows],'No products found in Product Registration.')
     price_list=price_list.replace('<table','<table id="stock_price_list_table"',1)
     table=html_table(stock_headers,stock_rows)
@@ -1893,7 +1904,16 @@ def stock_report_page(u, form=None, query=None):
     selected_name=next((b['name'] for b in branches if branch_id and int(b['id'])==branch_id),'All Branches / Company Total')
     exp=f'/report/export?kind=stock&format={{fmt}}&start={esc(start)}&end={esc(end)}&branch_id={branch_id or ""}'
     content=f'''<section class="card"><div class="section-head"><h2>DAILY / PERIOD STOCK REPORT</h2><span class="pill">{esc(preset)}</span></div><div class="notice"><b>Branch: {esc(selected_name)}</b> · Period: {esc(fd)} {esc(ft)} to {esc(td)} {esc(tt)}. This is a product-by-product reconciliation; branch stock is kept separate.</div>{selector}{range_toolbar('/stock-report',fd,ft,td,tt,branch_id)}<section class="card report-print" id="product_stock_movement" style="margin-top:14px"><div class="section-head"><div><h2>PRODUCT-BY-PRODUCT STOCK MOVEMENT</h2><div class="muted">Opening Stock + Purchases − Sales ± Adjustments = Closing Stock</div></div><span class="pill">{esc(fd)} to {esc(td)}</span></div><div class="actions" style="margin:10px 0"><button type="button" class="btn" onclick="window.print()">PRINT STOCK REPORT</button><a class="btn gold" href="{exp.format(fmt='pdf')}">DOWNLOAD STOCK REPORT PDF</a><a class="btn gold" href="{exp.format(fmt='xlsx')}">DOWNLOAD STOCK REPORT EXCEL</a></div><div style="margin:12px 0"><label for="stock_product_search">Search product in this report</label><input id="stock_product_search" type="search" placeholder="Type product name…" oninput="filterStockProducts(this.value)"></div>{table}</section>{stock_movement_summary}{channel_summary}<section class="card" id="stock_price_list_print" style="margin-top:14px"><div class="section-head"><h2>PRODUCT PRICE LIST</h2><span class="pill">RETAIL & WHOLESALE</span></div><p class="muted">Current selling prices for every product in the selected branch or company view.</p><div class="actions" style="margin:10px 0"><button type="button" class="btn" onclick="window.print()">PRINT PRICE LIST</button><a class="btn" href="/report/export?kind=price-list&format=pdf&branch_id={branch_id or ''}">DOWNLOAD PDF</a><a class="btn" href="/report/export?kind=price-list&format=xlsx&branch_id={branch_id or ''}">DOWNLOAD EXCEL</a></div>{price_list}</section><div class="actions" style="margin-top:12px"><a class="btn danger" href="/reorder-report?from_date={quote(fd)}&from_time={quote(ft)}&to_date={quote(td)}&to_time={quote(tt)}&branch_id={branch_id or ''}">OPEN REORDER REPORT</a></div></section>'''
-    return layout(u,'Branch Stock Report',content,'/stock-report','Branch-by-branch opening, purchase, sales and closing stock')
+    page=layout(u,'Branch Stock Report',content,'/stock-report','Branch-by-branch opening, purchase, sales and closing stock')
+    print(
+        '[MONTEZ STOCK REPORT PERF] '
+        f'stock_query={stock_query_seconds:.3f}s '
+        f'price_query={price_query_seconds:.3f}s '
+        f'total_page={time.monotonic()-page_started:.3f}s '
+        f'products={len(rows)} price_rows={len(price_rows)}',
+        flush=True,
+    )
+    return page
 
 def reorder_report_page(u, query=None):
     require_perm_user(u,'VIEW_STOCK')
