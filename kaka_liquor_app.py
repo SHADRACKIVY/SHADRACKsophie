@@ -22,6 +22,9 @@ import mpesa_integration as mpesa
 import mpesa_recovery as mpesa_recovery
 import montez_offline_sync_server as montez_sync_server
 
+# Request-local settings avoid opening a new PostgreSQL connection for every menu label.
+_REQUEST_SETTINGS = threading.local()
+
 # Local branch runtimes record transaction changes in a durable SQLite outbox.
 # The cloud deployment never enables this capture mode.
 if os.environ.get('MONTEZ_OFFLINE_MODE', '').strip() == '1':
@@ -158,6 +161,9 @@ def range_toolbar(action, fd, ft, td, tt, branch_id=None):
     return form+f'<div class="actions report-presets" style="margin-top:10px;flex-wrap:wrap">{links}</div>'
 
 def setting_label(key, fallback=''):
+    cached=getattr(_REQUEST_SETTINGS,'values',None)
+    if cached is not None:
+        return cached.get(key,fallback) or fallback
     return core.get_setting(key, fallback) or fallback
 
 def role_display(role):
@@ -427,7 +433,11 @@ document.addEventListener('reset',function(e){setTimeout(function(){(e.target||d
 
 
 def layout(u, title, content, active='', subtitle='Business control center'):
-    settings=core.get_settings(); name=settings.get('business_name',APP_NAME); business_subtitle=settings.get('business_subtitle','Wines and Spirit'); branch=settings.get('business_branch_name',''); role=role_name(u); dashboard_enabled=settings.get('dashboard_enabled','YES')=='YES'
+    settings=getattr(_REQUEST_SETTINGS,'values',None)
+    if settings is None:
+        settings=core.get_settings()
+        _REQUEST_SETTINGS.values=settings
+    name=settings.get('business_name',APP_NAME); business_subtitle=settings.get('business_subtitle','Wines and Spirit'); branch=settings.get('business_branch_name',''); role=role_name(u); dashboard_enabled=settings.get('dashboard_enabled','YES')=='YES'
     if role in ('ADMIN','MANAGEMENT'): branch=''
     elif u.get('branch_id'):
         c=core.db.c(); br=c.execute('SELECT name FROM branches WHERE id=? AND active=1',(int(u['branch_id']),)).fetchone(); c.close(); branch=br['name'] if br else ''
@@ -3743,6 +3753,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         global CURRENT_HANDLER
         CURRENT_HANDLER=self
+        _REQUEST_SETTINGS.values=None
         path=urlparse(self.path).path; qs=parse_qs(urlparse(self.path).query)
         try:
             if path in ('/manifest.json','/logo.svg','/business-logo','/sw.js','/icon-180.png','/icon-192.png','/icon-512.png'):
@@ -3824,6 +3835,12 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/': return send_html(self,home_page(u,qs))
                 if path in ('/reports','/stock-report','/branch-performance','/products','/purchases','/expenses','/stock-transfers','/customers','/sales-dashboard'):
                     if path=='/customers': return send_html(self,customers_page(u,query=qs,csrf=csrf_for(session_token(self))))
+                    if path=='/stock-report':
+                        started=time.monotonic()
+                        print('[MONTEZ STOCK REPORT] GET /stock-report entered',flush=True)
+                        page=routes[path](u,query=qs)
+                        print(f'[MONTEZ STOCK REPORT] page built in {time.monotonic()-started:.3f}s; html_bytes={len(page.encode("utf-8"))}',flush=True)
+                        return send_html(self,page)
                     return send_html(self, routes[path](u, query=qs))
                 if path in ('/expense-report','/ledger','/profit-loss','/reorder-report','/live'):
                     return send_html(self, routes[path](u, qs))
@@ -3841,6 +3858,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global CURRENT_HANDLER
         CURRENT_HANDLER=self
+        _REQUEST_SETTINGS.values=None
         path=unquote(urlparse(self.path).path)
         # Machine-to-machine branch enrollment and replay use JSON + a device token.
         # These routes are intentionally separate from browser sessions/CSRF.
