@@ -189,6 +189,10 @@ jobs:
           product_row = next(row for row in report if row["sku"]=="TEST-001")
           assert (product_row["opening"],product_row["purchased"],product_row["sold"],product_row["adjustments"],product_row["closing"]) == (80,5,17,-8,60), product_row
           # Exercise the actual Stock Report page renderer as well as the database report.
+          import kaka_liquor_app as app
+          class _TestHandler:
+              headers = {"Cookie": "", "Host": "localhost"}
+          app.CURRENT_HANDLER = _TestHandler()
           stock_html = stock_report_page(admin, query={"branch_id":[str(b2)]})
           assert "DAILY / PERIOD STOCK REPORT" in stock_html, "Stock Report page did not render its own report title."
           assert "PRODUCT PRICE LIST" in stock_html, "Stock Report page did not render its price list."
