@@ -902,64 +902,133 @@ def report_data(start,end,branch_id=None):
     rows=c.execute("""SELECT s.id sale_id,s.branch_id,s.sale_type,s.receipt_no,s.sold_at,COALESCE(cu.full_name,'Walk-in Customer') customer,s.customer_type,COALESCE(u.full_name,'') attended_by,COALESCE(SUM(sl.qty),0) units,COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units,s.total,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='CASH'),0) cash,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='MPESA'),0) mpesa FROM sales s LEFT JOIN customers cu ON cu.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN sale_lines sl ON sl.sale_id=s.id WHERE s.sold_at BETWEEN ? AND ?"""+scope+" GROUP BY s.id,cu.full_name,u.full_name ORDER BY s.sold_at DESC",args).fetchall(); c.close(); return [dict(r) for r in rows]
 
 def stock_report(start,end,branch_id=None):
+    """Return stock report rows using a fixed number of grouped queries, not N+1 queries."""
     c=db.c()
-    if branch_id is None:
-        # All-branch view is an explicit company total, not a shared product quantity.
-        ps=c.execute('''SELECT p.*,COALESCE(SUM(bs.qty),0) branch_stock_qty,
-                        COALESCE(SUM(bs.qty*bs.avg_cost)/NULLIF(SUM(bs.qty),0),AVG(bs.avg_cost),p.avg_cost) branch_cost,
-                        COALESCE(SUM(bs.qty*bs.sell_price)/NULLIF(SUM(bs.qty),0),AVG(bs.sell_price),p.sell_price) branch_sell_price,
-                        COALESCE(SUM(bs.qty*bs.wholesale_price)/NULLIF(SUM(bs.qty),0),AVG(bs.wholesale_price),p.wholesale_price) branch_wholesale_price,
-                        COALESCE(AVG(bs.reorder_level),p.reorder_level) branch_reorder_level,
-                        COALESCE(SUM(bs.qty*bs.avg_cost),0) stock_cost_value,
-                        COALESCE(SUM(bs.qty*bs.sell_price),0) stock_retail_value
-                        FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id
-                        WHERE p.active=1 GROUP BY p.id ORDER BY p.name''').fetchall()
-    else:
-        ps=c.execute('''SELECT p.*,COALESCE(bs.qty,0) branch_stock_qty,COALESCE(bs.avg_cost,p.avg_cost) branch_cost,COALESCE(bs.sell_price,p.sell_price) branch_sell_price,COALESCE(bs.wholesale_price,p.wholesale_price) branch_wholesale_price,COALESCE(bs.reorder_level,p.reorder_level) branch_reorder_level,
-                        COALESCE(bs.qty*bs.avg_cost,0) stock_cost_value,
-                        COALESCE(bs.qty*bs.sell_price,0) stock_retail_value
-                        FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?
-                        WHERE p.active=1 ORDER BY p.name''',(int(branch_id),)).fetchall()
-    out=[]
-    totals={'retail_units':0.0,'wholesale_units':0.0,'retail_revenue':0.0,'wholesale_revenue':0.0}
-    for p in ps:
-        branch_clause=' AND pu.branch_id=?' if branch_id is not None else ''
-        purchase_args=(p['id'],start,end,int(branch_id)) if branch_id is not None else (p['id'],start,end)
-        pur=c.execute('SELECT COALESCE(SUM(pl.qty),0) q FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id WHERE pl.product_id=? AND pu.purchased_at BETWEEN ? AND ?'+branch_clause,purchase_args).fetchone()['q']
-        sale_clause=' AND s.branch_id=?' if branch_id is not None else ''
-        sale_args=(p['id'],start,end,int(branch_id)) if branch_id is not None else (p['id'],start,end)
-        sold=c.execute('SELECT COALESCE(SUM(sl.qty),0) q FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE sl.product_id=? AND s.sold_at BETWEEN ? AND ?'+sale_clause,sale_args).fetchone()['q']
-        split=c.execute("SELECT COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units, COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units, COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty*sl.unit_price ELSE 0 END),0) retail_revenue, COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty*sl.unit_price ELSE 0 END),0) wholesale_revenue FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE sl.product_id=? AND s.sold_at BETWEEN ? AND ?"+sale_clause,sale_args).fetchone()
-        for k in totals: totals[k]+=float(split[k] or 0)
-        # Reconstruct the selected period's opening from the live branch balance backwards.
-        # This anchors history to the quantity actually held now, so legacy products whose
-        # first recorded movement was a sale/purchase (with no OPENING_STOCK row) do not
-        # start at zero or a negative quantity. Reverse every recorded movement after start.
-        movement_filter=' AND branch_id=?' if branch_id is not None else ''
-        current_qty=float(p['branch_stock_qty'] or 0)
-        after_args=(p['id'],start,int(branch_id)) if branch_id is not None else (p['id'],start)
-        pur_after=c.execute('SELECT COALESCE(SUM(pl.qty),0) q FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id WHERE pl.product_id=? AND pu.purchased_at>=?'+(' AND pu.branch_id=?' if branch_id is not None else ''),after_args).fetchone()['q']
-        sold_after=c.execute('SELECT COALESCE(SUM(sl.qty),0) q FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE sl.product_id=? AND s.sold_at>=?'+(' AND s.branch_id=?' if branch_id is not None else ''),after_args).fetchone()['q']
-        adjustments_after=c.execute("SELECT COALESCE(SUM(qty),0) q FROM stock_movements WHERE product_id=? AND movement_time>=? AND movement_type NOT IN ('SALE','PURCHASE')"+movement_filter,after_args).fetchone()['q']
-        opening=current_qty-float(pur_after or 0)+float(sold_after or 0)-float(adjustments_after or 0)
-        adj_clause=' AND branch_id=?' if branch_id is not None else ''
-        adj_args=(p['id'],start,end,int(branch_id)) if branch_id is not None else (p['id'],start,end)
-        adjustments=c.execute("SELECT COALESCE(SUM(CASE WHEN movement_type IN ('SALE','PURCHASE') THEN 0 ELSE qty END),0) q FROM stock_movements WHERE product_id=? AND movement_time BETWEEN ? AND ?"+adj_clause,adj_args).fetchone()['q']
-        closing=opening+float(pur or 0)-float(sold or 0)+float(adjustments or 0)
-        unit_cost=float(p['branch_cost'] or 0)
-        out.append({'product_id':int(p['id']),'sku':p['sku'],'name':p['name'],'category':p['category'],'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':float(adjustments or 0),'closing':closing,'ledger_variance':current_qty-closing,'sell_price':p['branch_sell_price'],'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],'avg_cost':unit_cost,'stock_value':float(p['stock_cost_value'] or 0),'stock_retail_value':float(p['stock_retail_value'] or 0),'retail_units':float(split['retail_units'] or 0),'wholesale_units':float(split['wholesale_units'] or 0),'retail_revenue':float(split['retail_revenue'] or 0),'wholesale_revenue':float(split['wholesale_revenue'] or 0),'reorder_level':p['branch_reorder_level'],'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
-    for r in out:
-        unit_total=r['retail_units']+r['wholesale_units']; rev_total=r['retail_revenue']+r['wholesale_revenue']
-        r['retail_units_pct']=100*r['retail_units']/unit_total if unit_total else 0
-        r['wholesale_units_pct']=100*r['wholesale_units']/unit_total if unit_total else 0
-        r['retail_revenue_pct']=100*r['retail_revenue']/rev_total if rev_total else 0
-        r['wholesale_revenue_pct']=100*r['wholesale_revenue']/rev_total if rev_total else 0
-    out_totals={**totals,'units_total':totals['retail_units']+totals['wholesale_units'],'revenue_total':totals['retail_revenue']+totals['wholesale_revenue']}
-    out_totals['retail_units_pct']=100*totals['retail_units']/out_totals['units_total'] if out_totals['units_total'] else 0
-    out_totals['wholesale_units_pct']=100*totals['wholesale_units']/out_totals['units_total'] if out_totals['units_total'] else 0
-    out_totals['retail_revenue_pct']=100*totals['retail_revenue']/out_totals['revenue_total'] if out_totals['revenue_total'] else 0
-    out_totals['wholesale_revenue_pct']=100*totals['wholesale_revenue']/out_totals['revenue_total'] if out_totals['revenue_total'] else 0
-    c.close(); return out
+    try:
+        if branch_id is None:
+            products=c.execute('''SELECT p.*,
+                COALESCE(SUM(bs.qty),0) branch_stock_qty,
+                COALESCE(SUM(bs.qty*bs.avg_cost)/NULLIF(SUM(bs.qty),0),AVG(bs.avg_cost),p.avg_cost) branch_cost,
+                COALESCE(SUM(bs.qty*bs.sell_price)/NULLIF(SUM(bs.qty),0),AVG(bs.sell_price),p.sell_price) branch_sell_price,
+                COALESCE(SUM(bs.qty*bs.wholesale_price)/NULLIF(SUM(bs.qty),0),AVG(bs.wholesale_price),p.wholesale_price) branch_wholesale_price,
+                COALESCE(AVG(bs.reorder_level),p.reorder_level) branch_reorder_level,
+                COALESCE(SUM(bs.qty*bs.avg_cost),0) stock_cost_value,
+                COALESCE(SUM(bs.qty*bs.sell_price),0) stock_retail_value
+                FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id
+                WHERE p.active=1 GROUP BY p.id ORDER BY p.name''').fetchall()
+            purchase_period_sql='''SELECT pl.product_id,COALESCE(SUM(pl.qty),0) qty
+                FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id
+                WHERE pu.purchased_at BETWEEN ? AND ? GROUP BY pl.product_id'''
+            sales_period_sql='''SELECT sl.product_id,
+                COALESCE(SUM(sl.qty),0) sold,
+                COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,
+                COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units,
+                COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty*sl.unit_price ELSE 0 END),0) retail_revenue,
+                COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty*sl.unit_price ELSE 0 END),0) wholesale_revenue
+                FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+                WHERE s.sold_at BETWEEN ? AND ? GROUP BY sl.product_id'''
+            purchase_after_sql='''SELECT pl.product_id,COALESCE(SUM(pl.qty),0) qty
+                FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id
+                WHERE pu.purchased_at>=? GROUP BY pl.product_id'''
+            sales_after_sql='''SELECT sl.product_id,COALESCE(SUM(sl.qty),0) qty
+                FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+                WHERE s.sold_at>=? GROUP BY sl.product_id'''
+            adjustments_period_sql="""SELECT product_id,COALESCE(SUM(qty),0) qty
+                FROM stock_movements WHERE movement_time BETWEEN ? AND ?
+                AND movement_type NOT IN ('SALE','PURCHASE') GROUP BY product_id"""
+            adjustments_after_sql="""SELECT product_id,COALESCE(SUM(qty),0) qty
+                FROM stock_movements WHERE movement_time>=?
+                AND movement_type NOT IN ('SALE','PURCHASE') GROUP BY product_id"""
+            period_args=(start,end); after_args=(start,); adjustment_period_args=(start,end); adjustment_after_args=(start,)
+        else:
+            bid=int(branch_id)
+            products=c.execute('''SELECT p.*,
+                COALESCE(bs.qty,0) branch_stock_qty,
+                COALESCE(bs.avg_cost,p.avg_cost) branch_cost,
+                COALESCE(bs.sell_price,p.sell_price) branch_sell_price,
+                COALESCE(bs.wholesale_price,p.wholesale_price) branch_wholesale_price,
+                COALESCE(bs.reorder_level,p.reorder_level) branch_reorder_level,
+                COALESCE(bs.qty*bs.avg_cost,0) stock_cost_value,
+                COALESCE(bs.qty*bs.sell_price,0) stock_retail_value
+                FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?
+                WHERE p.active=1 ORDER BY p.name''',(bid,)).fetchall()
+            purchase_period_sql='''SELECT pl.product_id,COALESCE(SUM(pl.qty),0) qty
+                FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id
+                WHERE pu.purchased_at BETWEEN ? AND ? AND pu.branch_id=? GROUP BY pl.product_id'''
+            sales_period_sql='''SELECT sl.product_id,
+                COALESCE(SUM(sl.qty),0) sold,
+                COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,
+                COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units,
+                COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty*sl.unit_price ELSE 0 END),0) retail_revenue,
+                COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty*sl.unit_price ELSE 0 END),0) wholesale_revenue
+                FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+                WHERE s.sold_at BETWEEN ? AND ? AND s.branch_id=? GROUP BY sl.product_id'''
+            purchase_after_sql='''SELECT pl.product_id,COALESCE(SUM(pl.qty),0) qty
+                FROM purchase_lines pl JOIN purchases pu ON pu.id=pl.purchase_id
+                WHERE pu.purchased_at>=? AND pu.branch_id=? GROUP BY pl.product_id'''
+            sales_after_sql='''SELECT sl.product_id,COALESCE(SUM(sl.qty),0) qty
+                FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+                WHERE s.sold_at>=? AND s.branch_id=? GROUP BY sl.product_id'''
+            adjustments_period_sql="""SELECT product_id,COALESCE(SUM(qty),0) qty
+                FROM stock_movements WHERE movement_time BETWEEN ? AND ? AND branch_id=?
+                AND movement_type NOT IN ('SALE','PURCHASE') GROUP BY product_id"""
+            adjustments_after_sql="""SELECT product_id,COALESCE(SUM(qty),0) qty
+                FROM stock_movements WHERE movement_time>=? AND branch_id=?
+                AND movement_type NOT IN ('SALE','PURCHASE') GROUP BY product_id"""
+            period_args=(start,end,bid); after_args=(start,bid); adjustment_period_args=(start,end,bid); adjustment_after_args=(start,bid)
+
+        # Each movement table is aggregated once for the selected period/branch.
+        purchases_period={int(r['product_id']):float(r['qty'] or 0) for r in c.execute(purchase_period_sql,period_args).fetchall()}
+        sales_period={int(r['product_id']):dict(r) for r in c.execute(sales_period_sql,period_args).fetchall()}
+        purchases_after={int(r['product_id']):float(r['qty'] or 0) for r in c.execute(purchase_after_sql,after_args).fetchall()}
+        sales_after={int(r['product_id']):float(r['qty'] or 0) for r in c.execute(sales_after_sql,after_args).fetchall()}
+        adjustments_period={int(r['product_id']):float(r['qty'] or 0) for r in c.execute(adjustments_period_sql,adjustment_period_args).fetchall()}
+        adjustments_after={int(r['product_id']):float(r['qty'] or 0) for r in c.execute(adjustments_after_sql,adjustment_after_args).fetchall()}
+
+        out=[]
+        for p in products:
+            pid=int(p['id'])
+            current_qty=float(p['branch_stock_qty'] or 0)
+            pur=purchases_period.get(pid,0.0)
+            split=sales_period.get(pid,{})
+            sold=float(split.get('sold',0) or 0)
+            adjustments=adjustments_period.get(pid,0.0)
+            # Rebuild historical opening from the current branch balance, reversing all later movements.
+            opening=current_qty-purchases_after.get(pid,0.0)+sales_after.get(pid,0.0)-adjustments_after.get(pid,0.0)
+            closing=opening+pur-sold+adjustments
+            retail_units=float(split.get('retail_units',0) or 0)
+            wholesale_units=float(split.get('wholesale_units',0) or 0)
+            retail_revenue=float(split.get('retail_revenue',0) or 0)
+            wholesale_revenue=float(split.get('wholesale_revenue',0) or 0)
+            out.append({'product_id':pid,'sku':p['sku'],'name':p['name'],'category':p['category'],
+                'stock':current_qty,'opening':opening,'purchased':pur,'sold':sold,'adjustments':adjustments,
+                'closing':closing,'ledger_variance':current_qty-closing,'sell_price':p['branch_sell_price'],
+                'retail_price':p['branch_sell_price'],'wholesale_price':p['branch_wholesale_price'],
+                'avg_cost':float(p['branch_cost'] or 0),'stock_value':float(p['stock_cost_value'] or 0),
+                'stock_retail_value':float(p['stock_retail_value'] or 0),'retail_units':retail_units,
+                'wholesale_units':wholesale_units,'retail_revenue':retail_revenue,
+                'wholesale_revenue':wholesale_revenue,'reorder_level':p['branch_reorder_level'],
+                'status':'OUT OF STOCK' if closing<=0 else ('LOW STOCK' if closing<=p['branch_reorder_level'] else 'OK')})
+        for r in out:
+            unit_total=r['retail_units']+r['wholesale_units']
+            rev_total=r['retail_revenue']+r['wholesale_revenue']
+            r['retail_units_pct']=100*r['retail_units']/unit_total if unit_total else 0
+            r['wholesale_units_pct']=100*r['wholesale_units']/unit_total if unit_total else 0
+            r['retail_revenue_pct']=100*r['retail_revenue']/rev_total if rev_total else 0
+            r['wholesale_revenue_pct']=100*r['wholesale_revenue']/rev_total if rev_total else 0
+        out_totals={'retail_units':sum(r['retail_units'] for r in out),
+            'wholesale_units':sum(r['wholesale_units'] for r in out),
+            'retail_revenue':sum(r['retail_revenue'] for r in out),
+            'wholesale_revenue':sum(r['wholesale_revenue'] for r in out)}
+        out_totals['units_total']=out_totals['retail_units']+out_totals['wholesale_units']
+        out_totals['revenue_total']=out_totals['retail_revenue']+out_totals['wholesale_revenue']
+        out_totals['retail_units_pct']=100*out_totals['retail_units']/out_totals['units_total'] if out_totals['units_total'] else 0
+        out_totals['wholesale_units_pct']=100*out_totals['wholesale_units']/out_totals['units_total'] if out_totals['units_total'] else 0
+        out_totals['retail_revenue_pct']=100*out_totals['retail_revenue']/out_totals['revenue_total'] if out_totals['revenue_total'] else 0
+        out_totals['wholesale_revenue_pct']=100*out_totals['wholesale_revenue']/out_totals['revenue_total'] if out_totals['revenue_total'] else 0
+        return out
+    finally:
+        c.close()
 
 def purchase_report_data(start,end,branch_id=None):
     c=db.c(); scope=' AND p.branch_id=?' if branch_id is not None else ''
