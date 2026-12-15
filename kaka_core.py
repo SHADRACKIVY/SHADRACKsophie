@@ -903,13 +903,13 @@ def stock_report(start,end,branch_id=None):
     c=db.c()
     try:
         if branch_id is None:
-            branch_stock_join=''
+            branch_stock_join=''' LEFT JOIN (SELECT product_id,COALESCE(SUM(qty),0) qty,COALESCE(SUM(qty*avg_cost)/NULLIF(SUM(qty),0),AVG(avg_cost)) avg_cost,COALESCE(SUM(qty*sell_price)/NULLIF(SUM(qty),0),AVG(sell_price)) sell_price,COALESCE(SUM(qty*wholesale_price)/NULLIF(SUM(qty),0),AVG(wholesale_price)) wholesale_price,COALESCE(AVG(reorder_level),5) reorder_level,COALESCE(SUM(qty*avg_cost),0) stock_cost_value,COALESCE(SUM(qty*sell_price),0) stock_retail_value FROM branch_stock GROUP BY product_id) bs ON bs.product_id=p.id'''
             branch_stock_args=()
             purchase_scope=''
             sales_scope=''
             movement_scope=''
         else:
-            branch_stock_join=' AND bs.branch_id=?'
+            branch_stock_join=' LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=?'
             branch_stock_args=(int(branch_id),)
             purchase_scope=' AND pu.branch_id=?'
             sales_scope=' AND s.branch_id=?'
@@ -942,7 +942,7 @@ def stock_report(start,end,branch_id=None):
                       AND sm.movement_type NOT IN ('SALE','PURCHASE')'''+movement_scope+'''),0) adjustments_after,
             COALESCE((SELECT SUM(CASE WHEN sm.movement_type IN ('SALE','PURCHASE') THEN 0 ELSE sm.qty END)
                       FROM stock_movements sm WHERE sm.product_id=p.id AND sm.movement_time BETWEEN ? AND ?'''+movement_scope+'''),0) period_adjustments
-            FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id'''+branch_stock_join+'''
+            FROM products p'''+branch_stock_join+'''
             WHERE p.active=1 ORDER BY p.name'''
         args=[]
         if branch_id is not None: args.extend(branch_stock_args)
