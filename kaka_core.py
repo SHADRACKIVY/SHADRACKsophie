@@ -945,7 +945,6 @@ def stock_report(start,end,branch_id=None):
             FROM products p'''+branch_stock_join+'''
             WHERE p.active=1 ORDER BY p.name'''
         args=[]
-        if branch_id is not None: args.extend(branch_stock_args)
         for _ in range(6):
             args.extend((start,end))
             if branch_id is not None: args.append(int(branch_id))
@@ -957,6 +956,7 @@ def stock_report(start,end,branch_id=None):
         if branch_id is not None: args.append(int(branch_id))
         args.extend((start,end))
         if branch_id is not None: args.append(int(branch_id))
+        if branch_id is not None: args.extend(branch_stock_args)
         ps=c.execute(sql,tuple(args)).fetchall()
         out=[]
         totals={'retail_units':0.0,'wholesale_units':0.0,'retail_revenue':0.0,'wholesale_revenue':0.0}
