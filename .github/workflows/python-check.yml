@@ -178,6 +178,13 @@ jobs:
           q2 = c.execute("SELECT qty FROM branch_stock WHERE branch_id=? AND product_id=?",(b2,p)).fetchone()["qty"]
           c.close()
           assert (q1,q2)==(110,60), (q1,q2)
+          # Re-stage the completed movement fixtures inside November for the final reconciliation check.
+          # The earlier dashboard tests intentionally moved them to today's date.
+          c = core.db.c()
+          c.execute("UPDATE purchases SET purchased_at='2026-11-05 10:00:00' WHERE branch_id=?",(b2,))
+          c.execute("UPDATE sales SET sold_at='2026-11-10 12:00:00' WHERE branch_id=?",(b2,))
+          c.execute("UPDATE stock_movements SET movement_time=CASE WHEN movement_type='OPENING_STOCK' THEN '2026-10-31 23:59:00' ELSE '2026-11-11 12:00:00' END WHERE product_id=? AND branch_id=?",(p,b2))
+          c.commit(); c.close()
           report = core.stock_report("2026-11-01 00:00:00","2026-11-30 23:59:59",b2)
           product_row = next(row for row in report if row["sku"]=="TEST-001")
           assert (product_row["opening"],product_row["purchased"],product_row["sold"],product_row["adjustments"],product_row["closing"]) == (80,5,17,-8,60), product_row
