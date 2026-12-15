@@ -953,6 +953,8 @@ def stock_report(start,end,branch_id=None):
         if branch_id is not None: args.append(int(branch_id))
         args.append(start)
         if branch_id is not None: args.append(int(branch_id))
+        args.append(start)
+        if branch_id is not None: args.append(int(branch_id))
         args.extend((start,end))
         if branch_id is not None: args.append(int(branch_id))
         ps=c.execute(sql,tuple(args)).fetchall()
