@@ -1170,6 +1170,22 @@ def branch_invoices_page(u, query=None, message=''):
             JOIN branches db ON db.id=i.destination_branch_id JOIN users u ON u.id=i.created_by
             LEFT JOIN users a ON a.id=i.approved_by
             WHERE {invoice_where} ORDER BY i.id DESC LIMIT 300''',invoice_args).fetchall()]
+        # Create one persistent in-app reminder per overdue invoice per Kenya business day.
+        # Both branches see the same reminder in the shared event register.
+        reminder_day=now()[:10]
+        for inv in invoices:
+            paid_now=round(float(inv.get('paid_amount') or 0),2)
+            remaining_now=max(0,round(float(inv['total'])-paid_now,2))
+            if inv['status']=='APPROVED' and remaining_now>0.009 and str(inv.get('due_date') or '')<reminder_day:
+                exists=c.execute("SELECT 1 FROM branch_invoice_events WHERE invoice_id=? AND event_type='OVERDUE_REMINDER' AND created_at LIKE ?",(int(inv['id']),reminder_day+'%')).fetchone()
+                if not exists:
+                    reminder=f'OVERDUE PAYMENT REMINDER: {inv["invoice_no"]} between {inv["source_name"]} and {inv["destination_name"]} is overdue. Outstanding balance: {money(remaining_now)}. Please follow up and record the payment in MONTEZ.'
+                    c.execute("INSERT INTO branch_invoice_events(invoice_id,event_type,message,actor_user_id,actor_branch_id,created_at) VALUES(?,'OVERDUE_REMINDER',?,NULL,NULL,?)",(int(inv['id']),reminder,now()))
+        c.commit()
+        metric_branch_id=branch_filter if branch_filter is not None else (None if role in ('ADMIN','MANAGEMENT') else int(u.get('branch_id') or 0))
+        pending_receipts=sum(1 for inv in invoices if inv['status']=='PENDING' and (metric_branch_id is None or int(inv['destination_branch_id'])==metric_branch_id))
+        receivable_total=sum(max(0,float(inv['total'])-float(inv['paid_amount'] or 0)) for inv in invoices if inv['status']=='APPROVED' and (metric_branch_id is None or int(inv['source_branch_id'])==metric_branch_id))
+        payable_total=sum(max(0,float(inv['total'])-float(inv['paid_amount'] or 0)) for inv in invoices if inv['status']=='APPROVED' and (metric_branch_id is None or int(inv['destination_branch_id'])==metric_branch_id))
         invoice_rows=[]
         for inv in invoices:
             lines=[dict(r) for r in c.execute('SELECT product_name,qty,unit_price,line_total FROM branch_invoice_lines WHERE invoice_id=? ORDER BY id',(inv['id'],)).fetchall()]
@@ -1232,7 +1248,7 @@ root.addEventListener('submit',function(e){var items=[];Array.prototype.forEach.
 var terms=document.getElementById('branch-invoice-terms'),due=document.getElementById('branch-invoice-due');if(terms&&due)terms.addEventListener('change',function(){due.required=terms.value==='CREDIT';});if(terms&&due)due.required=terms.value==='CREDIT';
 })();
 </script>'''
-    content=f'''{selector}{notice}<section class="card"><div class="section-head"><h2>Branch Position</h2><span class="pill">LIVE SHARED BALANCES</span></div><div class="grid three"><div class="card metric"><div class="muted">PENDING RECEIPTS</div><div class="v">{sum(1 for i in invoices if i['status']=='PENDING' and (role in ('ADMIN','MANAGEMENT') or int(i['destination_branch_id'])==int(u.get('branch_id') or 0)))}</div></div><div class="card metric"><div class="muted">OUTSTANDING OWED TO THIS BRANCH</div><div class="v">{money(sum(max(0,float(i['total'])-float(i['paid_amount'] or 0)) for i in invoices if i['status']=='APPROVED' and (role in ('ADMIN','MANAGEMENT') or int(i['source_branch_id'])==int(u.get('branch_id') or 0))))}</div></div><div class="card metric"><div class="muted">OUTSTANDING THIS BRANCH OWES</div><div class="v">{money(sum(max(0,float(i['total'])-float(i['paid_amount'] or 0)) for i in invoices if i['status']=='APPROVED' and (role in ('ADMIN','MANAGEMENT') or int(i['destination_branch_id'])==int(u.get('branch_id') or 0))))}</div></div></div><p class="muted">Amounts are calculated from approved branch invoices and recorded payments. For Administrator / Management, use the branch selector above to view an outlet's position, or leave it on company-wide view.</p></section>{create_section}<section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Invoice Register</h2><span class="pill">PAID AND UNPAID HISTORY RETAINED</span></div>{invoice_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Payments Received / Made</h2><span class="pill">PAYMENT AUDIT TRAIL</span></div>{payment_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Alerts & Communication History</h2><span class="pill">BOTH BRANCHES</span></div>{event_table}</section>{script}'''
+    content=f'''{selector}{notice}<section class="card"><div class="section-head"><h2>Branch Position</h2><span class="pill">LIVE SHARED BALANCES</span></div><div class="grid three"><div class="card metric"><div class="muted">PENDING RECEIPTS</div><div class="v">{pending_receipts}</div></div><div class="card metric"><div class="muted">OUTSTANDING OWED TO THIS BRANCH</div><div class="v">{money(receivable_total)}</div></div><div class="card metric"><div class="muted">OUTSTANDING THIS BRANCH OWES</div><div class="v">{money(payable_total)}</div></div></div><p class="muted">Amounts are calculated from approved branch invoices and recorded payments. For Administrator / Management, use the branch selector above to view an outlet's position, or leave it on company-wide view.</p></section>{create_section}<section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Invoice Register</h2><span class="pill">PAID AND UNPAID HISTORY RETAINED</span></div>{invoice_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Payments Received / Made</h2><span class="pill">PAYMENT AUDIT TRAIL</span></div>{payment_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Alerts & Communication History</h2><span class="pill">BOTH BRANCHES</span></div>{event_table}</section>{script}'''
     return layout(u,'Branch Invoices & Payments',content,'/branch-invoices','Branch invoices, receipt approvals, branch credit balances and permanent payment history')
 
 
