@@ -447,11 +447,11 @@ def layout(u, title, content, active='', subtitle='Business control center'):
     if role in ('ADMIN','MANAGEMENT'): branch=''
     elif u.get('branch_id'):
         c=core.db.c(); br=c.execute('SELECT name FROM branches WHERE id=? AND active=1',(int(u['branch_id']),)).fetchone(); c.close(); branch=br['name'] if br else ''
-    nav=([(setting_label('nav_dashboard','Dashboard'),'/')] if dashboard_enabled and allowed(u,'VIEW_DASHBOARD') else [])+[(setting_label('nav_sales','Sales / POS'),'/sales')]+([(setting_label('nav_sales_dashboard','Sales Dashboard'),'/sales-dashboard')] if dashboard_enabled and allowed(u,'VIEW_DASHBOARD') else [])+[(setting_label('nav_purchases','Purchases'),'/purchases'),(setting_label('nav_expenses','Expenses'),'/expenses'),(setting_label('nav_customers','Customers / Credit'),'/customers'),(setting_label('nav_reports','Reports'),'/reports'),(setting_label('nav_stock_report','Stock Report'),'/stock-report'),('Stock Transfers / Stock Count','/stock-transfers'),(setting_label('nav_reorder_report','Reorder Report'),'/reorder-report'),(setting_label('nav_live','Live Monitoring'),'/live'),(setting_label('nav_products','Product Registration'),'/products'),('MONTEZ LIQUOR AI Assistant','/ai')]
+    nav=([(setting_label('nav_dashboard','Dashboard'),'/')] if dashboard_enabled and allowed(u,'VIEW_DASHBOARD') else [])+[(setting_label('nav_sales','Sales / POS'),'/sales')]+([(setting_label('nav_sales_dashboard','Sales Dashboard'),'/sales-dashboard')] if dashboard_enabled and allowed(u,'VIEW_DASHBOARD') else [])+[(setting_label('nav_purchases','Purchases'),'/purchases'),(setting_label('nav_expenses','Expenses'),'/expenses'),(setting_label('nav_customers','Customers / Credit'),'/customers'),(setting_label('nav_reports','Reports'),'/reports'),(setting_label('nav_stock_report','Stock Report'),'/stock-report'),('Branch Invoices & Payments','/branch-invoices'),('Stock Transfers / Stock Count','/stock-transfers'),(setting_label('nav_reorder_report','Reorder Report'),'/reorder-report'),(setting_label('nav_live','Live Monitoring'),'/live'),(setting_label('nav_products','Product Registration'),'/products'),('MONTEZ LIQUOR AI Assistant','/ai')]
     if role=='ADMIN':
         nav += [('Branch Registration','/branches'),('Branch Performance','/branch-performance'),('Cash & Paybill Statements','/financials'),(setting_label('nav_users','User Management'),'/users'),(setting_label('nav_settings','Settings'),'/settings'),('M-Pesa Monitor','/mpesa/monitor'),('Payment Recovery','/mpesa/recovery'),(setting_label('nav_ledger','Ledger & P&L'),'/ledger'),(setting_label('nav_profit_loss','Profit & Loss'),'/profit-loss'),(setting_label('nav_expense_report','Expense Report'),'/expense-report'),(setting_label('nav_backup','Backup'),'/backup'),(setting_label('nav_audit','Audit Log'),'/audit')]
     else:
-        perm_map={'/':'VIEW_DASHBOARD','/sales':'CREATE_SALE','/sales-dashboard':'VIEW_DASHBOARD','/purchases':'CREATE_PURCHASE','/expenses':'RECORD_EXPENSE','/customers':'MANAGE_CUSTOMERS','/reports':'VIEW_REPORTS','/stock-report':'VIEW_STOCK','/reorder-report':'VIEW_STOCK','/live':'LIVE_MONITORING','/products':'MANAGE_PRODUCTS','/ai':'AI_ASSISTANT','/expense-report':'VIEW_REPORTS','/ledger':'VIEW_LEDGER','/profit-loss':'VIEW_LEDGER'}
+        perm_map={'/':'VIEW_DASHBOARD','/sales':'CREATE_SALE','/sales-dashboard':'VIEW_DASHBOARD','/purchases':'CREATE_PURCHASE','/expenses':'RECORD_EXPENSE','/customers':'MANAGE_CUSTOMERS','/reports':'VIEW_REPORTS','/stock-report':'VIEW_STOCK','/branch-invoices':'VIEW_STOCK','/reorder-report':'VIEW_STOCK','/live':'LIVE_MONITORING','/products':'MANAGE_PRODUCTS','/ai':'AI_ASSISTANT','/expense-report':'VIEW_REPORTS','/ledger':'VIEW_LEDGER','/profit-loss':'VIEW_LEDGER'}
         if role=='MANAGEMENT': perm_map['/stock-transfers']='VIEW_STOCK'
         nav=[(label,href) for label,href in nav if perm_map.get(href) and allowed(u,perm_map[href])]
         if role=='MANAGEMENT':
@@ -882,6 +882,359 @@ def stock_count_adjustment(u, form):
         c.commit(); return {'before':before,'physical':physical,'variance':delta,'product':p['name']}
     except Exception: c.rollback(); raise
     finally: c.close()
+
+
+
+
+# Shared branch-to-branch invoices, receipt approvals, payments and permanent history.
+_BRANCH_INVOICE_SCHEMA_READY = False
+
+def ensure_branch_invoice_schema():
+    global _BRANCH_INVOICE_SCHEMA_READY
+    if _BRANCH_INVOICE_SCHEMA_READY:
+        return
+    c=core.db.c()
+    try:
+        c.execute("""CREATE TABLE IF NOT EXISTS branch_invoices(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_no TEXT NOT NULL UNIQUE,
+            source_branch_id INTEGER NOT NULL REFERENCES branches(id),
+            destination_branch_id INTEGER NOT NULL REFERENCES branches(id),
+            payment_terms TEXT NOT NULL DEFAULT 'CREDIT',
+            due_date TEXT NOT NULL,
+            total REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            memo TEXT NOT NULL DEFAULT '',
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_at TEXT NOT NULL,
+            approved_by INTEGER REFERENCES users(id),
+            approved_at TEXT,
+            rejection_reason TEXT
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS branch_invoice_lines(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_id INTEGER NOT NULL REFERENCES branch_invoices(id),
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            product_name TEXT NOT NULL,
+            sku TEXT NOT NULL DEFAULT '',
+            qty REAL NOT NULL,
+            unit_price REAL NOT NULL,
+            unit_cost REAL NOT NULL DEFAULT 0,
+            line_total REAL NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS branch_invoice_payments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_id INTEGER NOT NULL REFERENCES branch_invoices(id),
+            amount REAL NOT NULL,
+            payment_method TEXT NOT NULL,
+            reference TEXT NOT NULL DEFAULT '',
+            payment_date TEXT NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id)
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS branch_invoice_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_id INTEGER NOT NULL REFERENCES branch_invoices(id),
+            event_type TEXT NOT NULL,
+            message TEXT NOT NULL,
+            actor_user_id INTEGER REFERENCES users(id),
+            actor_branch_id INTEGER REFERENCES branches(id),
+            created_at TEXT NOT NULL
+        )""")
+        c.execute('CREATE INDEX IF NOT EXISTS idx_branch_invoices_source_status ON branch_invoices(source_branch_id,status,created_at)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_branch_invoices_destination_status ON branch_invoices(destination_branch_id,status,created_at)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_branch_invoice_lines_invoice ON branch_invoice_lines(invoice_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_branch_invoice_payments_invoice ON branch_invoice_payments(invoice_id,payment_date)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_branch_invoice_events_invoice ON branch_invoice_events(invoice_id,created_at)')
+        c.commit()
+        _BRANCH_INVOICE_SCHEMA_READY=True
+    finally:
+        c.close()
+
+
+def branch_invoice_event(c, invoice_id, event_type, message, u, branch_id=None):
+    c.execute('''INSERT INTO branch_invoice_events(invoice_id,event_type,message,actor_user_id,actor_branch_id,created_at)
+        VALUES(?,?,?,?,?,?)''',(int(invoice_id),str(event_type),str(message),int(u['id']),int(branch_id or u.get('branch_id') or 0) or None,now()))
+
+
+def branch_invoice_can_act_for(u, branch_id):
+    if role_name(u) in ('ADMIN','MANAGEMENT'):
+        return True
+    return int(u.get('branch_id') or 0)==int(branch_id or 0) and int(branch_id or 0)>0
+
+
+def branch_invoice_action(u, form):
+    require_perm_user(u,'VIEW_STOCK')
+    if os.environ.get('MONTEZ_OFFLINE_MODE','').strip()=='1':
+        raise ValueError('Branch invoices require the live online MONTEZ database so both branches receive the same invoice, stock update and payment history. Reconnect to the cloud system to use this feature.')
+    ensure_branch_invoice_schema()
+    action=str(form.get('action','create') or 'create').strip().lower()
+    role=role_name(u)
+    c=core.db.c()
+    try:
+        c.execute('BEGIN IMMEDIATE')
+        ts=now()
+        if action=='create':
+            source=int(u.get('branch_id') or 0) if role not in ('ADMIN','MANAGEMENT') else int(form.get('source_branch_id','0') or 0)
+            destination=int(form.get('destination_branch_id','0') or 0)
+            if source<=0 or destination<=0 or source==destination:
+                raise ValueError('Select two different active branches.')
+            if not branch_invoice_can_act_for(u,source):
+                raise PermissionError('You can only issue an invoice from your assigned branch.')
+            active=c.execute('SELECT id FROM branches WHERE id IN (?,?) AND active=1',(source,destination)).fetchall()
+            if len(active)!=2:
+                raise ValueError('Both branches must be active.')
+            terms=str(form.get('payment_terms','CREDIT') or 'CREDIT').upper()
+            if terms not in ('CREDIT','IMMEDIATE'):
+                raise ValueError('Select Credit or Immediate payment terms.')
+            due_date=str(form.get('due_date','') or '').strip()
+            if terms=='CREDIT':
+                if not due_date:
+                    raise ValueError('Enter the due date for this branch credit invoice.')
+                try: dt.date.fromisoformat(due_date)
+                except ValueError: raise ValueError('Enter a valid invoice due date.')
+            else:
+                due_date=ts[:10]
+            try:
+                submitted=json.loads(str(form.get('lines_json') or '[]'))
+            except Exception:
+                raise ValueError('Invoice items could not be read. Add the products again and retry.')
+            if not isinstance(submitted,list) or not submitted or len(submitted)>50:
+                raise ValueError('Add between 1 and 50 product lines to the invoice.')
+            line_items=[]; seen=set(); total=0.0
+            for item in submitted:
+                if not isinstance(item,dict): raise ValueError('An invoice product line is invalid.')
+                pid=int(item.get('product_id') or 0)
+                qty=round(float(item.get('qty') or 0),3)
+                unit_price=round(float(item.get('unit_price') or 0),2)
+                if pid<=0 or qty<=0 or unit_price<=0:
+                    raise ValueError('Every invoice line needs a product, quantity above zero and a unit price above zero.')
+                if pid in seen: raise ValueError('A product appears more than once. Combine its quantity into one invoice line.')
+                seen.add(pid)
+                lock_sql='SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?'+(' FOR UPDATE' if core.db.is_postgres else '')
+                stock=c.execute(lock_sql,(source,pid)).fetchone()
+                if not stock: raise ValueError('One selected product has no stock record in the issuing branch.')
+                product=c.execute('SELECT id,name,sku,active FROM products WHERE id=?',(pid,)).fetchone()
+                if not product or not int(product['active'] or 0): raise ValueError('One selected product is no longer active.')
+                reserved=c.execute('''SELECT COALESCE(SUM(l.qty),0) qty_reserved
+                    FROM branch_invoice_lines l JOIN branch_invoices i ON i.id=l.invoice_id
+                    WHERE i.source_branch_id=? AND i.status='PENDING' AND l.product_id=?''',(source,pid)).fetchone()
+                available=float(stock['qty'] or 0)-float(reserved['qty_reserved'] or 0)
+                if qty>available+0.000001:
+                    raise ValueError(f'Insufficient available stock for {product["name"]}. Available after pending invoices: {max(0,available):g}.')
+                line_total=round(qty*unit_price,2)
+                line_items.append((pid,str(product['name']),str(product['sku'] or ''),qty,unit_price,float(stock['avg_cost'] or 0),line_total))
+                total=round(total+line_total,2)
+            memo=str(form.get('memo','') or '').strip()[:500]
+            invoice_no='BINV-'+dt.datetime.now().strftime('%Y%m%d%H%M%S')+'-'+secrets.token_hex(3).upper()
+            c.execute('''INSERT INTO branch_invoices(invoice_no,source_branch_id,destination_branch_id,payment_terms,due_date,total,status,memo,created_by,created_at)
+                VALUES(?,?,?,?,?,?,'PENDING',?,?,?)''',(invoice_no,source,destination,terms,due_date,total,memo,u['id'],ts))
+            invoice=c.execute('SELECT id FROM branch_invoices WHERE invoice_no=?',(invoice_no,)).fetchone()
+            invoice_id=int(invoice['id'])
+            for line in line_items:
+                c.execute('''INSERT INTO branch_invoice_lines(invoice_id,product_id,product_name,sku,qty,unit_price,unit_cost,line_total)
+                    VALUES(?,?,?,?,?,?,?,?)''',(invoice_id,*line))
+            src=c.execute('SELECT name FROM branches WHERE id=?',(source,)).fetchone()
+            dst=c.execute('SELECT name FROM branches WHERE id=?',(destination,)).fetchone()
+            message=f'{invoice_no} issued by {src["name"]} to {dst["name"]} for {money(total)}. Receiving branch action required: verify goods and approve receipt.'
+            branch_invoice_event(c,invoice_id,'ISSUED',message,u,source)
+            core.db.audit(c,u,'ISSUE','BRANCH INVOICE',invoice_no,f'{source}->{destination}; total={total:.2f}; terms={terms}; lines={len(line_items)}')
+            c.commit()
+            return f'Invoice {invoice_no} sent to {dst["name"]}. It is now visible in that branch for goods verification and receipt approval.'
+        invoice_id=int(form.get('invoice_id','0') or 0)
+        if invoice_id<=0: raise ValueError('Select a valid branch invoice.')
+        lock=' FOR UPDATE' if core.db.is_postgres else ''
+        inv=c.execute('SELECT * FROM branch_invoices WHERE id=?'+lock,(invoice_id,)).fetchone()
+        if not inv: raise ValueError('Branch invoice not found.')
+        source=int(inv['source_branch_id']); destination=int(inv['destination_branch_id'])
+        if action in ('approve','reject'):
+            if not branch_invoice_can_act_for(u,destination):
+                raise PermissionError('Only an authorised employee assigned to the receiving branch can approve or reject this delivery.')
+            if inv['status']!='PENDING':
+                raise ValueError('This invoice has already been approved or rejected. Refresh the page to see its latest status.')
+            if action=='reject':
+                reason=str(form.get('rejection_reason','') or '').strip()
+                if len(reason)<5: raise ValueError('Enter a reason of at least 5 characters before rejecting the delivery.')
+                cur=c.execute("UPDATE branch_invoices SET status='REJECTED',approved_by=?,approved_at=?,rejection_reason=? WHERE id=? AND status='PENDING'",(u['id'],ts,reason,invoice_id))
+                if cur.rowcount!=1: raise ValueError('This invoice was already processed by another employee.')
+                message=f'{inv["invoice_no"]} delivery rejected by receiving branch. Reason: {reason}'
+                branch_invoice_event(c,invoice_id,'REJECTED',message,u,destination)
+                core.db.audit(c,u,'REJECT','BRANCH INVOICE',inv['invoice_no'],reason)
+                c.commit()
+                return f'Invoice {inv["invoice_no"]} rejected. No stock or branch balance was changed; both branches can see the rejection and reason.'
+            lines=[dict(r) for r in c.execute('SELECT * FROM branch_invoice_lines WHERE invoice_id=? ORDER BY id',(invoice_id,)).fetchall()]
+            if not lines: raise ValueError('This invoice has no product lines and cannot be approved.')
+            source_name=c.execute('SELECT name FROM branches WHERE id=?',(source,)).fetchone()['name']
+            dest_name=c.execute('SELECT name FROM branches WHERE id=?',(destination,)).fetchone()['name']
+            moved=[]
+            for line in lines:
+                pid=int(line['product_id']); qty=float(line['qty']); cost=float(line['unit_cost'] or 0)
+                src=c.execute('SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?'+lock,(source,pid)).fetchone()
+                if not src or float(src['qty'] or 0)+0.000001<qty:
+                    raise ValueError(f'Approval blocked: {line["product_name"]} no longer has enough stock at {source_name}. The invoice remains pending.')
+                dst=c.execute('SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?'+lock,(destination,pid)).fetchone()
+                if not dst:
+                    product=c.execute('SELECT sell_price,wholesale_price,reorder_level FROM products WHERE id=?',(pid,)).fetchone()
+                    c.execute('''INSERT OR IGNORE INTO branch_stock(branch_id,product_id,qty,avg_cost,buy_price,sell_price,wholesale_price,reorder_level,updated_at)
+                        VALUES(?,?,0,?,?,?,?,?,?)''',(destination,pid,cost,cost,float(product['sell_price'] or 0),float(product['wholesale_price'] or product['sell_price'] or 0),float(product['reorder_level'] or 0),ts))
+                    dst=c.execute('SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?'+lock,(destination,pid)).fetchone()
+                src_before=float(src['qty'] or 0); src_after=src_before-qty
+                dst_before=float(dst['qty'] or 0); dst_after=dst_before+qty
+                dst_cost=((dst_before*float(dst['avg_cost'] or 0))+(qty*cost))/dst_after if dst_after else cost
+                c.execute('UPDATE branch_stock SET qty=?,updated_at=? WHERE branch_id=? AND product_id=?',(src_after,ts,source,pid))
+                c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(dst_after,dst_cost,ts,destination,pid))
+                c.execute('''INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)''',(ts,u['id'],pid,'BRANCH_INVOICE_OUT',-qty,src_before,src_after,cost,inv['invoice_no'],source))
+                c.execute('''INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)''',(ts,u['id'],pid,'BRANCH_INVOICE_IN',qty,dst_before,dst_after,cost,inv['invoice_no'],destination))
+                moved.append(f'{line["product_name"]} {qty:g}')
+            cur=c.execute("UPDATE branch_invoices SET status='APPROVED',approved_by=?,approved_at=? WHERE id=? AND status='PENDING'",(u['id'],ts,invoice_id))
+            if cur.rowcount!=1: raise ValueError('This invoice was already approved by another employee. Refresh stock reports before continuing.')
+            summary=', '.join(moved)
+            message=f'{inv["invoice_no"]} received and approved at {dest_name}. Stock moved from {source_name} to {dest_name}: {summary}. Amount payable: {money(inv["total"])}.'
+            branch_invoice_event(c,invoice_id,'RECEIVED',message,u,destination)
+            core.db.audit(c,u,'APPROVE','BRANCH INVOICE',inv['invoice_no'],f'{source}->{destination}; lines={summary}; total={float(inv["total"]):.2f}; stock moved exactly once')
+            c.commit()
+            return f'Invoice {inv["invoice_no"]} approved. Stock moved once from {source_name} to {dest_name}; both branches have been notified in Branch Invoices & Payments.'
+        if action=='payment':
+            if not branch_invoice_can_act_for(u,destination):
+                raise PermissionError('Only an authorised employee assigned to the receiving branch can record payment to the supplying branch.')
+            if inv['status']!='APPROVED':
+                raise ValueError('Approve and verify receipt of the goods before recording payment.')
+            amount=round(float(form.get('amount') or 0),2)
+            method=str(form.get('payment_method','CASH') or 'CASH').upper()
+            reference=str(form.get('reference','') or '').strip().upper()[:80]
+            if method not in ('CASH','MPESA','BANK','OTHER'): raise ValueError('Select a valid payment method.')
+            if amount<=0: raise ValueError('Enter a payment amount greater than zero.')
+            if method=='MPESA' and not re.fullmatch(r'[A-Z0-9]{8,15}',reference):
+                raise ValueError('Enter the M-Pesa transaction code (8–15 letters or numbers).')
+            paid_row=c.execute('SELECT COALESCE(SUM(amount),0) paid FROM branch_invoice_payments WHERE invoice_id=?',(invoice_id,)).fetchone()
+            paid=round(float(paid_row['paid'] or 0),2)
+            balance=round(float(inv['total'])-paid,2)
+            if amount>balance+0.009: raise ValueError(f'Payment exceeds the outstanding invoice balance of {money(balance)}.')
+            if reference:
+                duplicate=c.execute('''SELECT 1 FROM branch_invoice_payments WHERE UPPER(reference)=?
+                    UNION ALL SELECT 1 FROM sale_payments WHERE UPPER(COALESCE(mpesa_code,''))=?
+                    UNION ALL SELECT 1 FROM credit_payments WHERE UPPER(COALESCE(mpesa_code,''))=?
+                    UNION ALL SELECT 1 FROM financial_transfers WHERE UPPER(COALESCE(mpesa_code,''))=?
+                    UNION ALL SELECT 1 FROM mpesa_stk_requests WHERE UPPER(COALESCE(mpesa_code,''))=? LIMIT 1''',
+                    (reference,reference,reference,reference,reference)).fetchone()
+                if duplicate: raise ValueError('That payment reference has already been recorded. Check the M-Pesa/bank reference before retrying.')
+            c.execute('''INSERT INTO branch_invoice_payments(invoice_id,amount,payment_method,reference,payment_date,user_id)
+                VALUES(?,?,?,?,?,?)''',(invoice_id,amount,method,reference,ts,u['id']))
+            new_paid=round(paid+amount,2); new_balance=max(0,round(float(inv['total'])-new_paid,2))
+            status='PAID' if new_balance<=0.009 else 'PART PAID'
+            message=f'{inv["invoice_no"]}: {money(amount)} payment recorded by {u.get("full_name") or u.get("username")} ({method}{": "+reference if reference else ""}). {status}; outstanding balance {money(new_balance)}.'
+            branch_invoice_event(c,invoice_id,'PAYMENT',message,u,destination)
+            core.db.audit(c,u,'PAYMENT','BRANCH INVOICE',inv['invoice_no'],f'branch={destination}; amount={amount:.2f}; method={method}; reference={reference}; balance={new_balance:.2f}; payment_status={status}')
+            c.commit()
+            return f'{money(amount)} recorded against {inv["invoice_no"]}. {status}; remaining balance {money(new_balance)}. Both branches can see the payment and the permanent invoice history.'
+        raise ValueError('Unknown branch invoice action.')
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def branch_invoices_page(u, query=None, message=''):
+    require_perm_user(u,'VIEW_STOCK')
+    ensure_branch_invoice_schema()
+    if os.environ.get('MONTEZ_OFFLINE_MODE','').strip()=='1':
+        content='<section class="card"><h2>Branch Invoices & Payments</h2><div class="notice">This feature needs the live online MONTEZ database. Branch invoices, receipt approvals, payments and alerts are shared between outlets and are not saved in an isolated offline database.</div></section>'
+        return layout(u,'Branch Invoices & Payments',content,'/branch-invoices')
+    role=role_name(u)
+    branch_filter=branch_scope_for(u,query)
+    c=core.db.c()
+    try:
+        branches=[dict(r) for r in c.execute('SELECT id,name FROM branches WHERE active=1 ORDER BY name').fetchall()]
+        all_prices={}
+        products=[dict(r) for r in c.execute('''SELECT p.id,p.name,p.sku,p.sell_price,bs.branch_id,bs.sell_price branch_price
+            FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id
+            WHERE p.active=1 ORDER BY p.name,bs.branch_id''').fetchall()]
+        clean_products={}
+        for p in products:
+            item=clean_products.setdefault(int(p['id']),{'id':int(p['id']),'name':p['name'],'sku':p['sku'],'default_price':float(p['sell_price'] or 0),'prices':{}})
+            if p.get('branch_id') is not None:
+                item['prices'][str(int(p['branch_id']))]=float(p['branch_price'] or 0)
+        first_branch=int(branches[0]['id']) if branches else 0
+        source_default=int(u.get('branch_id') or 0) if role not in ('ADMIN','MANAGEMENT') else first_branch
+        if branch_filter is None and role in ('ADMIN','MANAGEMENT'):
+            invoice_where='1=1'; invoice_args=()
+        else:
+            selected=branch_filter if branch_filter is not None else int(u.get('branch_id') or 0)
+            invoice_where='(i.source_branch_id=? OR i.destination_branch_id=?)'; invoice_args=(selected,selected)
+        invoices=[dict(r) for r in c.execute(f'''SELECT i.*,sb.name source_name,db.name destination_name,
+            u.full_name created_by_name,COALESCE(a.full_name,'') approved_by_name,
+            COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id),0) paid_amount
+            FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id
+            JOIN branches db ON db.id=i.destination_branch_id JOIN users u ON u.id=i.created_by
+            LEFT JOIN users a ON a.id=i.approved_by
+            WHERE {invoice_where} ORDER BY i.id DESC LIMIT 300''',invoice_args).fetchall()]
+        invoice_rows=[]
+        for inv in invoices:
+            lines=[dict(r) for r in c.execute('SELECT product_name,qty,unit_price,line_total FROM branch_invoice_lines WHERE invoice_id=? ORDER BY id',(inv['id'],)).fetchall()]
+            summary='; '.join(f'{r["product_name"]} × {float(r["qty"]):g} @ {money(r["unit_price"])}' for r in lines)
+            paid=round(float(inv['paid_amount'] or 0),2); balance=max(0,round(float(inv['total'])-paid,2))
+            pay_status='PAID' if balance<=0.009 else ('PART PAID' if paid>0 else 'UNPAID')
+            overdue=bool(balance>0.009 and inv['status']=='APPROVED' and str(inv['due_date'] or '')<now()[:10])
+            status_label='OVERDUE' if overdue else str(inv['status'])
+            action_html=''
+            can_receive=branch_invoice_can_act_for(u,int(inv['destination_branch_id']))
+            if inv['status']=='PENDING' and can_receive:
+                action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="approve"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><button class="btn gold">VERIFY & APPROVE RECEIPT</button></form><form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="reject"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input name="rejection_reason" required minlength="5" placeholder="Reason to reject" style="min-width:150px"><button class="btn danger">REJECT</button></form>'''
+            elif inv['status']=='APPROVED' and balance>0.009 and can_receive:
+                action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="payment"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input type="number" name="amount" min="0.01" max="{balance:.2f}" step="0.01" value="{balance:.2f}" required style="width:120px" aria-label="Payment amount"><select name="payment_method"><option value="CASH">CASH</option><option value="MPESA">M-PESA</option><option value="BANK">BANK</option><option value="OTHER">OTHER</option></select><input name="reference" placeholder="M-Pesa / bank reference" style="min-width:145px"><button class="btn gold">RECORD PAYMENT</button></form>'''
+            elif inv['status']=='REJECTED':
+                action_html=f'<span class="muted">Rejected: {esc(inv.get("rejection_reason") or "No reason supplied")}</span>'
+            invoice_rows.append([esc(inv['created_at']),f'<b>{esc(inv["invoice_no"])}</b><div class="muted">{esc(inv["memo"] or "")}</div>',esc(inv['source_name']),esc(inv['destination_name']),esc(summary or 'No item details'),money(inv['total']),money(paid),money(balance),esc(inv['payment_terms']),esc(pay_status),esc(status_label),action_html or '—'])
+        invoice_table=html_table(['Issued','Invoice / Note','From','To','Goods & Unit Prices','Invoice Total','Paid','Outstanding','Terms','Payment Status','Receipt Status','Action'],invoice_rows,'No branch invoices yet. Invoices will remain here after they are fully paid.')
+        event_where='1=1' if branch_filter is None and role in ('ADMIN','MANAGEMENT') else '(i.source_branch_id=? OR i.destination_branch_id=?)'
+        event_args=() if event_where=='1=1' else invoice_args
+        events=[dict(r) for r in c.execute(f'''SELECT e.created_at,e.event_type,e.message,i.invoice_no,COALESCE(u.full_name,'System') actor,
+            COALESCE(b.name,'') actor_branch FROM branch_invoice_events e JOIN branch_invoices i ON i.id=e.invoice_id
+            LEFT JOIN users u ON u.id=e.actor_user_id LEFT JOIN branches b ON b.id=e.actor_branch_id
+            WHERE {event_where} ORDER BY e.id DESC LIMIT 100''',event_args).fetchall()]
+        event_table=html_table(['Time','Invoice','Event','Update / Alert','Recorded By','Branch'],[[esc(e['created_at']),esc(e['invoice_no']),esc(e['event_type']),esc(e['message']),esc(e['actor']),esc(e['actor_branch'])] for e in events],'No branch alerts yet.')
+        payment_where='1=1' if branch_filter is None and role in ('ADMIN','MANAGEMENT') else '(i.source_branch_id=? OR i.destination_branch_id=?)'
+        payments=[dict(r) for r in c.execute(f'''SELECT p.payment_date,i.invoice_no,sb.name source_name,db.name destination_name,p.amount,p.payment_method,p.reference,u.full_name paid_by
+            FROM branch_invoice_payments p JOIN branch_invoices i ON i.id=p.invoice_id
+            JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id
+            JOIN users u ON u.id=p.user_id WHERE {payment_where} ORDER BY p.id DESC LIMIT 100''',event_args).fetchall()]
+        payment_table=html_table(['Paid At','Invoice','From','To','Amount','Method','Reference','Recorded By'],[[esc(p['payment_date']),esc(p['invoice_no']),esc(p['source_name']),esc(p['destination_name']),money(p['amount']),esc(p['payment_method']),esc(p['reference'] or '—'),esc(p['paid_by'])] for p in payments],'No branch payments recorded yet.')
+    finally:
+        c.close()
+    notice=f'<div class="flash error">{esc(message)}</div>' if message else ''
+    selector=branch_scope_selector(u,query,'/branch-invoices')
+    if role in ('ADMIN','MANAGEMENT'):
+        source_opts='<option value="">Select issuing branch</option>'+''.join(f'<option value="{int(b["id"])}" {"selected" if int(b["id"])==source_default else ""}>{esc(b["name"])}</option>' for b in branches)
+    else:
+        source_name=next((b['name'] for b in branches if int(b['id'])==source_default),'Assigned Branch')
+        source_opts=f'<option value="{source_default}" selected>{esc(source_name)}</option>'
+    destination_opts='<option value="">Select receiving branch</option>'+''.join(f'<option value="{int(b["id"])}">{esc(b["name"])}</option>' for b in branches if int(b['id'])!=source_default or role in ('ADMIN','MANAGEMENT'))
+    product_opts='<option value="">Choose product</option>'+''.join(
+        f'<option value="{p["id"]}" data-prices="{esc(json.dumps(p["prices"],separators=(",",":")))}" data-default-price="{float(p["default_price"]):.2f}">{esc(p["name"])} · {esc(p["sku"])}</option>'
+        for p in clean_products.values())
+    branch_select=f'<div><label>Issuing Branch *</label><select name="source_branch_id" id="branch-invoice-source" required>{source_opts}</select></div>' if role in ('ADMIN','MANAGEMENT') else f'<input type="hidden" name="source_branch_id" value="{source_default}">'
+    if not branches:
+        create_section='<section class="card"><h2>Branch Invoices</h2><div class="notice">Register at least two active branches before issuing inter-branch invoices.</div></section>'
+    else:
+        create_section=f'''<section class="card"><div class="section-head"><h2>Issue Branch Invoice</h2><span class="pill">SHARED BRANCH TRANSACTION</span></div><p class="muted">Issue goods from your branch to another outlet. The receiving outlet must verify and approve the goods before stock moves. The product catalogue is shared, while stock quantities and selling prices remain branch-specific.</p><form id="branch-invoice-form" method="post" action="/branch-invoices">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="create"><input type="hidden" name="lines_json" id="branch-invoice-lines-json"><div class="form-grid">{branch_select}<div><label>Receiving Branch *</label><select name="destination_branch_id" required>{destination_opts}</select></div><div><label>Payment Terms *</label><select name="payment_terms" id="branch-invoice-terms"><option value="CREDIT">CREDIT — PAY LATER</option><option value="IMMEDIATE">IMMEDIATE PAYMENT</option></select></div><div><label>Due Date (for credit)</label><input type="date" name="due_date" id="branch-invoice-due" value="{now()[:10]}"></div><div><label>Invoice Note / Reference</label><input name="memo" maxlength="500" placeholder="Optional note for receiving branch"></div></div><div style="margin-top:14px"><h3>Invoice Items</h3><div id="branch-invoice-lines"><div class="invoice-line-row form-grid" style="align-items:end;margin-bottom:8px"><div><label>Product</label><select class="invoice-product" required>{product_opts}</select></div><div><label>Quantity</label><input class="invoice-qty" type="number" min="0.001" step="0.001" required value="1"></div><div><label>Unit Price</label><input class="invoice-price" type="number" min="0.01" step="0.01" required value="1"></div><div><button type="button" class="btn invoice-remove" onclick="this.closest('.invoice-line-row').remove()">REMOVE</button></div></div></div><div class="actions"><button class="btn" type="button" id="branch-invoice-add-line">ADD ANOTHER PRODUCT</button></div><div class="muted" style="margin:8px 0">Unit prices default to the issuing branch's own price. You may adjust the invoice price before sending.</div><button class="btn gold" type="submit">ISSUE INVOICE TO RECEIVING BRANCH</button></div></form></section>'''
+    script=r'''<script>
+(function(){
+var root=document.getElementById('branch-invoice-form');if(!root)return;
+var rows=document.getElementById('branch-invoice-lines'),source=document.getElementById('branch-invoice-source');
+function priceFor(row){var sel=row.querySelector('.invoice-product'),opt=sel&&sel.options[sel.selectedIndex],price=row.querySelector('.invoice-price');if(!opt||!price)return;var prices={};try{prices=JSON.parse(opt.getAttribute('data-prices')||'{}')}catch(e){}var bid=source?source.value:(root.querySelector('input[name="source_branch_id"]')||{}).value;var value=prices[String(bid)]||opt.getAttribute('data-default-price')||'';if(value)price.value=Number(value).toFixed(2);}
+function bind(row){var sel=row.querySelector('.invoice-product');if(sel)sel.addEventListener('change',function(){priceFor(row)});var rem=row.querySelector('.invoice-remove');if(rem)rem.addEventListener('click',function(){if(rows.children.length>1)row.remove();else{sel.value='';row.querySelector('.invoice-qty').value='1';row.querySelector('.invoice-price').value='1';}});priceFor(row);}
+Array.prototype.forEach.call(rows.children,bind);
+document.getElementById('branch-invoice-add-line').addEventListener('click',function(){var row=rows.children[0].cloneNode(true);row.querySelector('.invoice-product').value='';row.querySelector('.invoice-qty').value='1';row.querySelector('.invoice-price').value='1';rows.appendChild(row);bind(row);});
+if(source)source.addEventListener('change',function(){Array.prototype.forEach.call(rows.children,priceFor);});
+root.addEventListener('submit',function(e){var items=[];Array.prototype.forEach.call(rows.children,function(row){var pid=row.querySelector('.invoice-product').value,qty=row.querySelector('.invoice-qty').value,price=row.querySelector('.invoice-price').value;if(pid&&qty&&price)items.push({product_id:Number(pid),qty:Number(qty),unit_price:Number(price)});});if(!items.length){e.preventDefault();alert('Add at least one product line to the invoice.');return;}document.getElementById('branch-invoice-lines-json').value=JSON.stringify(items);var terms=document.getElementById('branch-invoice-terms').value,due=document.getElementById('branch-invoice-due');if(terms==='CREDIT'&&!due.value){e.preventDefault();alert('Enter the due date for this credit invoice.');}});
+var terms=document.getElementById('branch-invoice-terms'),due=document.getElementById('branch-invoice-due');if(terms&&due)terms.addEventListener('change',function(){due.required=terms.value==='CREDIT';});if(terms&&due)due.required=terms.value==='CREDIT';
+})();
+</script>'''
+    content=f'''{selector}{notice}<section class="card"><div class="section-head"><h2>Branch Position</h2><span class="pill">LIVE SHARED BALANCES</span></div><div class="grid three"><div class="card metric"><div class="muted">PENDING RECEIPTS</div><div class="v">{sum(1 for i in invoices if i['status']=='PENDING' and (role in ('ADMIN','MANAGEMENT') or int(i['destination_branch_id'])==int(u.get('branch_id') or 0)))}</div></div><div class="card metric"><div class="muted">OUTSTANDING OWED TO THIS BRANCH</div><div class="v">{money(sum(max(0,float(i['total'])-float(i['paid_amount'] or 0)) for i in invoices if i['status']=='APPROVED' and (role in ('ADMIN','MANAGEMENT') or int(i['source_branch_id'])==int(u.get('branch_id') or 0))))}</div></div><div class="card metric"><div class="muted">OUTSTANDING THIS BRANCH OWES</div><div class="v">{money(sum(max(0,float(i['total'])-float(i['paid_amount'] or 0)) for i in invoices if i['status']=='APPROVED' and (role in ('ADMIN','MANAGEMENT') or int(i['destination_branch_id'])==int(u.get('branch_id') or 0))))}</div></div></div><p class="muted">Amounts are calculated from approved branch invoices and recorded payments. For Administrator / Management, use the branch selector above to view an outlet's position, or leave it on company-wide view.</p></section>{create_section}<section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Invoice Register</h2><span class="pill">PAID AND UNPAID HISTORY RETAINED</span></div>{invoice_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Payments Received / Made</h2><span class="pill">PAYMENT AUDIT TRAIL</span></div>{payment_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Alerts & Communication History</h2><span class="pill">BOTH BRANCHES</span></div>{event_table}</section>{script}'''
+    return layout(u,'Branch Invoices & Payments',content,'/branch-invoices','Branch invoices, receipt approvals, branch credit balances and permanent payment history')
+
 
 
 def stock_transfer_action(u, form):
@@ -3869,13 +4222,13 @@ class Handler(BaseHTTPRequestHandler):
                 '/':home_page,'/sales':sales_page,'/sales-dashboard':sales_dashboard,
                 '/purchases':purchase_page,'/expenses':expense_page,'/expense-report':expense_report_page,
                 '/customers':customers_page,'/reports':reports_page,'/stock-report':stock_report_page,
-                '/reorder-report':reorder_report_page,'/stock-transfers':stock_transfers_page,'/live':live_page,'/products':products_page,
+                '/reorder-report':reorder_report_page,'/stock-transfers':stock_transfers_page,'/branch-invoices':branch_invoices_page,'/live':live_page,'/products':products_page,
                 '/users':users_page,'/branches':branches_page,'/branch-performance':branch_performance_page,'/settings':settings_page,'/ledger':ledger_page,
                 '/profit-loss':pl_page,'/backup':backup_page,'/audit':audit_page,'/ai':ai_page}
             if path=='/change-password': return send_html(self,change_password_page(u))
             if path in routes:
                 if path=='/': return send_html(self,home_page(u,qs))
-                if path in ('/reports','/stock-report','/branch-performance','/products','/purchases','/expenses','/stock-transfers','/customers','/sales-dashboard'):
+                if path in ('/reports','/stock-report','/branch-performance','/products','/purchases','/expenses','/stock-transfers','/branch-invoices','/customers','/sales-dashboard'):
                     if path=='/customers': return send_html(self,customers_page(u,query=qs,csrf=csrf_for(session_token(self))))
                     if path=='/stock-report':
                         started=time.monotonic()
@@ -4755,6 +5108,13 @@ def do_POST(self):
                 return send_json(self,mpesa.register_c2b_urls(core))
             except Exception as e: return send_json(self,{'error':str(e)},400)
         if path=='/change-password': return _change_password_post(self,u,form)
+        if path=='/branch-invoices':
+            try:
+                msg=branch_invoice_action(u,form)
+                add_flash(session_token(self),msg,'success')
+                return redirect(self,'/branch-invoices')
+            except Exception as e:
+                return send_html(self,branch_invoices_page(u,message=str(e)),400)
         if path=='/sales': return self.sales_post(u,form)
         if path=='/purchases':
             require_perm_user(u,'CREATE_PURCHASE')
