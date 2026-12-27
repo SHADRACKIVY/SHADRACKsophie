@@ -571,6 +571,33 @@ def _indexed_lines(form, prefix, fields, minimum=1):
     return lines
 
 
+def sync_montez1_wholesale_prices(conn, branch_id=None):
+    """MONTEZ 1 wholesale is always Upper Montez's branch COGS (weighted average cost)."""
+    where = ' AND m.branch_id=?' if branch_id is not None else ''
+    args = (int(branch_id),) if branch_id is not None else ()
+    conn.execute(f'''UPDATE branch_stock AS m
+        SET wholesale_price=COALESCE((
+            SELECT upper.avg_cost
+            FROM branch_stock AS upper
+            JOIN products AS up ON up.id=upper.product_id
+            WHERE upper.branch_id=m.branch_id
+              AND lower(trim(up.name))='upper montez'
+            LIMIT 1
+        ), m.wholesale_price),
+        updated_at=?
+        WHERE m.product_id IN (SELECT id FROM products WHERE lower(trim(name))='montez 1'){where}''',
+        (now(), *args))
+    conn.execute('''UPDATE products
+        SET wholesale_price=COALESCE((
+            SELECT AVG(upper.avg_cost)
+            FROM branch_stock AS upper
+            JOIN products AS up ON up.id=upper.product_id
+            WHERE lower(trim(up.name))='upper montez'
+        ), wholesale_price),
+        updated_at=?
+        WHERE lower(trim(name))='montez 1' ''', (now(),))
+
+
 def save_purchase(u, form):
     supplier=form.get('supplier','').strip()
     method=form.get('payment_method','Cash')
@@ -626,7 +653,7 @@ def save_purchase(u, form):
             c.execute('INSERT INTO purchase_lines(purchase_id,product_id,qty,unit_cost,total) VALUES(?,?,?,?,?)',(pid,product_id,qty,cost,line_total))
             c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,buy_price=?,updated_at=? WHERE branch_id=? AND product_id=?',(new,avg,cost,ts,branch_id,product_id))
             c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],product_id,'PURCHASE',qty,old,new,cost,no,branch_id))
-        core.db.audit(c,u,'CREATE','PURCHASE',pid,f'{no} lines={len(clean)} total={total:.2f}')
+        sync_montez1_wholesale_prices(c, branch_id)\n        core.db.audit(c,u,'CREATE','PURCHASE',pid,f'{no} lines={len(clean)} total={total:.2f}')
         c.commit()
         return no,total
     except Exception:
@@ -768,7 +795,7 @@ def admin_bulk_update_product_costs_prices(u, form):
                     c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],pid,'COST_ADJUSTMENT',0,qty,qty,cost,reason,branch_id))
                 core.db.audit(c,u,'BRANCH PRICE/COGS UPDATE','BRANCH STOCK',f'{branch_id}:{pid}',f'{p["name"]}; retail {old_retail:.2f}->{retail:.2f}; wholesale {old_wholesale:.2f}->{wholesale:.2f}; avg_cost {old_cost:.2f}->{cost:.2f}; reorder {old_reorder:g}->{reorder:g}; reason={reason}')
                 changed+=1
-        c.commit(); return changed
+        sync_montez1_wholesale_prices(c, branch_id)\n        c.commit(); return changed
     except Exception:
         c.rollback(); raise
     finally: c.close()
@@ -863,7 +890,7 @@ def record_opening_stock(u, form):
         c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,buy_price=?,updated_at=? WHERE branch_id=? AND product_id=?',(qty,cost,cost,ts,branch_id,pid))
         c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
                   (ts,u['id'],pid,'OPENING_STOCK',qty,0,qty,cost,'OPENING STOCK: '+reason,branch_id))
-        core.db.audit(c,u,'OPENING STOCK','BRANCH STOCK',f'{branch_id}:{pid}',f'{p["name"]}; qty={qty:g}; unit_cost={cost:.2f}; reason={reason}')
+        sync_montez1_wholesale_prices(c, branch_id)\n        core.db.audit(c,u,'OPENING STOCK','BRANCH STOCK',f'{branch_id}:{pid}',f'{p["name"]}; qty={qty:g}; unit_cost={cost:.2f}; reason={reason}')
         c.commit()
     except Exception:
         c.rollback()
