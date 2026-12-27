@@ -784,14 +784,15 @@ def admin_bulk_update_product_costs_prices(u, form):
         if not branch_id or not c.execute('SELECT 1 FROM branches WHERE id=? AND active=1',(branch_id,)).fetchone():
             raise ValueError('Select an active branch before saving branch-specific prices and COGS.')
         products=c.execute('SELECT * FROM products ORDER BY id').fetchall(); ts=now()
+        upper_montez=is_upper_montez_branch(c,branch_id)
         for p in products:
             pid=int(p['id']); bs=c.execute('SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?',(branch_id,pid)).fetchone()
             if not bs: raise ValueError(f'Missing branch stock row for {p["name"]}; refresh stock setup before saving.')
             retail=float(form.get(f'bulk_sell_{pid}',bs['sell_price']) or 0)
-            wholesale=float(form.get(f'bulk_wholesale_{pid}',bs['wholesale_price'] if bs['wholesale_price'] is not None else retail) or 0)
+            wholesale=0.0 if upper_montez else float(form.get(f'bulk_wholesale_{pid}',bs['wholesale_price'] if bs['wholesale_price'] is not None else retail) or 0)
             cost=float(form.get(f'bulk_cost_{pid}',bs['avg_cost']) or 0)
             reorder=float(form.get(f'bulk_reorder_{pid}',bs['reorder_level']) or 0)
-            if retail<=0 or wholesale<=0 or cost<0 or reorder<0: raise ValueError(f'Invalid price, COGS or reorder level for {p["name"]}.')
+            if retail<=0 or (not upper_montez and wholesale<=0) or cost<0 or reorder<0: raise ValueError(f'Invalid price, COGS or reorder level for {p["name"]}.')
             old_retail=float(bs['sell_price'] or 0); old_wholesale=float(bs['wholesale_price'] or 0); old_cost=float(bs['avg_cost'] or 0); old_reorder=float(bs['reorder_level'] or 0)
             if abs(retail-old_retail)>1e-9 or abs(wholesale-old_wholesale)>1e-9 or abs(cost-old_cost)>1e-9 or abs(reorder-old_reorder)>1e-9:
                 c.execute('UPDATE branch_stock SET sell_price=?,wholesale_price=?,avg_cost=?,buy_price=?,reorder_level=?,updated_at=? WHERE branch_id=? AND product_id=?',(retail,wholesale,cost,cost,reorder,ts,branch_id,pid))
@@ -1830,6 +1831,9 @@ def sales_page(u, message='', search_query='', search_results=None, selected_cus
     require_perm_user(u,'CREATE_SALE')
     idempotency_key=str(idempotency_key or secrets.token_urlsafe(32)).strip()
     branch_id=branch_scope_for(u,query)
+    _bc=core.db.c()
+    upper_montez=is_upper_montez_branch(_bc,branch_id) if branch_id is not None else False
+    _bc.close()
     max_payments=max(1,min(5,int(float(core.get_setting('max_payment_transactions','5')))))
     default_payment_count=max(1,min(max_payments,int(float(core.get_setting('default_payment_transactions','1')))))
     ps=core.products(branch_id) if branch_id is not None else []
@@ -1949,6 +1953,8 @@ window.addEventListener('DOMContentLoaded',function(){renderPaymentRows();showRe
     recent=html_table(['Date & Time','Receipt','Customer','Type','Total','Recorded By','Actions'],recent_rows)
     credit_option='<option value="CREDIT">CREDIT CUSTOMER</option>'
     require_mpesa_code_js='true' if core.get_setting('require_mpesa_code','YES')=='YES' else 'false'
+    if upper_montez:
+        content=content.replace('<option value="WHOLESALE">WHOLESALE</option>','')
     content=content.replace('__CREDIT_OPTION__',credit_option).replace('__REQUIRE_MPESA_CODE__',require_mpesa_code_js).replace('__NOTICE__',notice).replace('__CSRF__',csrf_input(CURRENT_HANDLER)).replace('__BRANCH_FIELD__',branch_field).replace('__FULL_NAME__',esc(u['full_name'])).replace('__PRODUCT_OPTS__',product_opts).replace('__SEARCH_QUERY__',esc(search_query)).replace('__RESULT_HTML__',result_html).replace('__PAYMENTS__',payments).replace('__PAYMENT_OPTIONS__',''.join(f'<option value="{i}" {"selected" if i==default_payment_count else ""}>{i}</option>' for i in range(1,max_payments+1))).replace('__MAX_PAYMENTS__',str(max_payments)).replace('__MAX_TX__',str(max_payments)).replace('__RECENT_SALES__',recent).replace('__SELECTED_CUSTOMER_ID__',selected_customer_id_val).replace('__SELECTED_CUSTOMER_HTML__',selected_customer_html).replace('__IDEMPOTENCY_KEY__',esc(idempotency_key))
     return layout(u,'Sales / POS',branch_selector+content,'/sales','Direct sales entry')
 
@@ -2430,7 +2436,7 @@ def products_page(u, message='', query=None):
             price_rows.append([
                 esc(r['name']),
                 f'<input aria-label="Retail price for {esc(r["name"])}" name="bulk_sell_{pid}" type="number" min="0.01" step="0.01" value="{float(r["branch_sell_price"] or 0):.2f}" required style="width:120px">',
-                f'<input aria-label="Wholesale price for {esc(r["name"])}" name="bulk_wholesale_{pid}" type="number" min="0.01" step="0.01" value="{float(wholesale_value or 0):.2f}" required style="width:120px">',
+                ('Not used — retail only' if upper_montez else f'<input aria-label="Wholesale price for {esc(r["name"])}" name="bulk_wholesale_{pid}" type="number" min="0.01" step="0.01" value="{float(wholesale_value or 0):.2f}" required style="width:120px">'),
                 f'<input aria-label="COGS unit cost for {esc(r["name"])}" name="bulk_cost_{pid}" type="number" min="0" step="0.01" value="{float(r["branch_cost"] or 0):.2f}" required style="width:120px">',
                 r['branch_qty'], money(float(r['branch_qty'] or 0)*float(r['branch_cost'] or 0)),
                 f'<input aria-label="Reorder level for {esc(r["name"])}" name="bulk_reorder_{pid}" type="number" min="0" step="1" value="{float(r["branch_reorder"] or 0):g}" required style="width:90px">',
