@@ -583,6 +583,11 @@ def is_montez_supplier_invoice(conn, source_branch_id, destination_branch_id):
     return bool(supplier_id and buyer_id and int(source_branch_id)==supplier_id and int(destination_branch_id)==buyer_id)
 
 
+def is_upper_montez_branch(conn, branch_id):
+    _,buyer_id=montez_branch_ids(conn)
+    return bool(buyer_id and int(branch_id or 0)==buyer_id)
+
+
 def sync_montez1_wholesale_prices(conn, branch_id=None):
     """Upper Montez is retail-only; clear its unused wholesale prices."""
     supplier_id,buyer_id=montez_branch_ids(conn)
@@ -1050,6 +1055,10 @@ def branch_invoice_action(u, form):
                 pid=int(item.get('product_id') or 0)
                 qty=round(float(item.get('qty') or 0),3)
                 unit_price=round(float(item.get('unit_price') or 0),2)
+                if is_montez_supplier_invoice(c,source,destination):
+                    unit_price=round(float(stock_price:= (c.execute('SELECT wholesale_price FROM branch_stock WHERE branch_id=? AND product_id=?',(source,pid)).fetchone() or {'wholesale_price':0})['wholesale_price'] or 0),2)
+                    if unit_price<=0:
+                        raise ValueError('Set a valid wholesale selling price for this product in Montez 1 before issuing it to Upper Montez.')
                 if pid<=0 or qty<=0 or unit_price<=0:
                     raise ValueError('Every invoice line needs a product, quantity above zero and a unit price above zero.')
                 if pid in seen: raise ValueError('A product appears more than once. Combine its quantity into one invoice line.')
@@ -1123,9 +1132,10 @@ def branch_invoice_action(u, form):
                     dst=c.execute('SELECT * FROM branch_stock WHERE branch_id=? AND product_id=?'+lock,(destination,pid)).fetchone()
                 src_before=float(src['qty'] or 0); src_after=src_before-qty
                 dst_before=float(dst['qty'] or 0); dst_after=dst_before+qty
-                dst_cost=((dst_before*float(dst['avg_cost'] or 0))+(qty*cost))/dst_after if dst_after else cost
+                incoming_cost=float(line['unit_price'] or 0) if is_montez_supplier_invoice(c,source,destination) else cost
+                dst_cost=((dst_before*float(dst['avg_cost'] or 0))+(qty*incoming_cost))/dst_after if dst_after else incoming_cost
                 c.execute('UPDATE branch_stock SET qty=?,updated_at=? WHERE branch_id=? AND product_id=?',(src_after,ts,source,pid))
-                c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(dst_after,dst_cost,ts,destination,pid))
+                c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,buy_price=?,updated_at=? WHERE branch_id=? AND product_id=?',(dst_after,dst_cost,incoming_cost,ts,destination,pid))
                 sync_montez1_wholesale_prices(c, destination)
                 c.execute('''INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id)
                     VALUES(?,?,?,?,?,?,?,?,?,?)''',(ts,u['id'],pid,'BRANCH_INVOICE_OUT',-qty,src_before,src_after,cost,inv['invoice_no'],source))
@@ -2918,6 +2928,12 @@ def mpesa_confirm_direct_payment(u, form):
     phone_raw=str(form.get('phone','')).strip(); pid=int(form.get('product_id','0') or 0); qty=int(form.get('qty','0') or 0); sale_type=str(form.get('sale_type','RETAIL') or 'RETAIL').upper(); role=role_name(u); branch_id=int(form.get('branch_id','0') or 0) if role in ('ADMIN','MANAGEMENT') else int(u.get('branch_id') or 0)
     if not branch_id: raise ValueError('Select an active branch before confirming a direct M-Pesa sale.')
     if sale_type not in ('RETAIL','WHOLESALE'): raise ValueError('Invalid sale type.')
+    c_branch=core.db.c()
+    try:
+        if sale_type=='WHOLESALE' and is_upper_montez_branch(c_branch,branch_id):
+            raise ValueError('Upper Montez is a retail-only branch; wholesale sales are disabled.')
+    finally:
+        c_branch.close()
     if not phone_raw: raise ValueError('Enter the customer M-Pesa phone number.')
     if pid<=0 or qty<=0: raise ValueError('Select a product and enter a valid quantity.')
     cart=[{'product_id':pid,'qty':qty}]
