@@ -1287,7 +1287,7 @@ def branch_invoices_page(u, query=None, message=''):
     product_opts='<option value="">Choose product</option>'+''.join(
         f'<option value="{p["id"]}" data-prices="{esc(json.dumps(p["prices"],separators=(",",":")))}" data-wholesale-prices="{esc(json.dumps(p["wholesale_prices"],separators=(",",":")))}" data-default-price="{float(p["default_price"]):.2f}">{esc(p["name"])} · {esc(p["sku"])}</option>'
         for p in clean_products.values())
-    branch_select=f'<div><label>Issuing Branch *</label><select name="source_branch_id" id="branch-invoice-source" required>{source_opts}</select></div>' if role in ('ADMIN','MANAGEMENT') else f'<input type="hidden" name="source_branch_id" value="{source_default}">'
+    branch_select=f'<div><label>Issuing Branch *</label><select name="source_branch_id" id="branch-invoice-source" required>{source_opts}</select></div>' if role in ('ADMIN','MANAGEMENT') else f'<input type="hidden" name="source_branch_id" value="{source_default}" data-branch-name="{esc(next((b["name"] for b in branches if int(b["id"])==source_default),""))}">'
     if not branches:
         create_section='<section class="card"><h2>Branch Invoices</h2><div class="notice">Register at least two active branches before issuing inter-branch invoices.</div></section>'
     else:
@@ -1296,7 +1296,7 @@ def branch_invoices_page(u, query=None, message=''):
 (function(){
 var root=document.getElementById('branch-invoice-form');if(!root)return;
 var rows=document.getElementById('branch-invoice-lines'),source=document.getElementById('branch-invoice-source'),destination=document.getElementById('branch-invoice-destination');
-function branchName(sel){var opt=sel&&sel.options[sel.selectedIndex];return opt?(opt.getAttribute('data-branch-name')||opt.textContent||'').trim().toLowerCase():'';}
+function branchName(sel){var opt=sel&&sel.options[sel.selectedIndex];if(opt)return (opt.getAttribute('data-branch-name')||opt.textContent||'').trim().toLowerCase();var hidden=root.querySelector('input[name="source_branch_id"]');return hidden?(hidden.getAttribute('data-branch-name')||'').trim().toLowerCase():'';}
 function priceFor(row){var sel=row.querySelector('.invoice-product'),opt=sel&&sel.options[sel.selectedIndex],price=row.querySelector('.invoice-price');if(!opt||!price)return;var prices={},wholesale={};try{prices=JSON.parse(opt.getAttribute('data-prices')||'{}');wholesale=JSON.parse(opt.getAttribute('data-wholesale-prices')||'{}')}catch(e){}var bid=source?source.value:(root.querySelector('input[name="source_branch_id"]')||{}).value;var special=branchName(source)==='montez 1'&&branchName(destination)==='upper montez';var value=special?(wholesale[String(bid)]||0):(prices[String(bid)]||opt.getAttribute('data-default-price')||'');if(value)price.value=Number(value).toFixed(2);else if(special)price.value='';}
 function bind(row){var sel=row.querySelector('.invoice-product');if(sel)sel.addEventListener('change',function(){priceFor(row)});var rem=row.querySelector('.invoice-remove');if(rem)rem.addEventListener('click',function(){if(rows.children.length>1)row.remove();else{sel.value='';row.querySelector('.invoice-qty').value='1';row.querySelector('.invoice-price').value='1';}});priceFor(row);}
 Array.prototype.forEach.call(rows.children,bind);
@@ -2425,7 +2425,8 @@ def products_page(u, message='', query=None):
         raw=_qsval(query or {},'branch_id',''); branch_id=int(raw) if str(raw).isdigit() else 0
         if branch_id and not any(int(b['id'])==branch_id for b in branches): c.close(); raise PermissionError('Selected branch is unavailable.')
     else: branch_id=int(u.get('branch_id') or 0)
-    # Refresh Montez 1 wholesale from each branch's own Upper Montez COGS.
+    # Upper Montez does not use wholesale selling prices.
+    upper_montez=is_upper_montez_branch(c,branch_id) if branch_id else False
     sync_montez1_wholesale_prices(c, branch_id if branch_id else None)
     rows=[dict(r) for r in c.execute('''SELECT p.*,COALESCE(bs.qty,0) branch_qty,COALESCE(bs.avg_cost,p.avg_cost) branch_cost,COALESCE(bs.sell_price,p.sell_price) branch_sell_price,COALESCE(bs.wholesale_price,p.wholesale_price) branch_wholesale_price,COALESCE(bs.reorder_level,p.reorder_level) branch_reorder,bs.product_id stock_record_id FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=? ORDER BY p.active DESC,p.name''',(branch_id,)).fetchall()]; c.close()
     notice=f'<div class="flash error">{esc(message)}</div>' if message else ''
