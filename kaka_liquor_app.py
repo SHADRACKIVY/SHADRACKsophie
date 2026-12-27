@@ -4805,11 +4805,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             role=role_name(u); branch_id=(int(form.get('branch_id') or 0) if role in ('ADMIN','MANAGEMENT') else int(u.get('branch_id') or 0))
             if not branch_id: raise ValueError('Select an active branch before making a sale.')
-            c=core.db.c(); active_branch=c.execute('SELECT 1 FROM branches WHERE id=? AND active=1',(branch_id,)).fetchone(); c.close()
+            c=core.db.c(); active_branch=c.execute('SELECT 1 FROM branches WHERE id=? AND active=1',(branch_id,)).fetchone()
+            upper_montez=is_upper_montez_branch(c,branch_id)
+            c.close()
             if not active_branch: raise ValueError('Selected branch is inactive or unavailable.')
             customer_action=form.get('customer_action','').upper()
             customer_mode=form.get('customer_mode','WALK_IN').upper(); sale_type=form.get('sale_type','RETAIL').upper()
             if sale_type not in ('RETAIL','WHOLESALE'): raise ValueError('Select Retail or Wholesale sale type.')
+            if upper_montez and sale_type=='WHOLESALE': raise ValueError('Upper Montez is a retail-only branch; wholesale sales are disabled.')
             cart=[]; total_expected=0.0; pid=0; qty=0
             line_ids=sorted({int(k.rsplit('_',1)[1]) for k in form.keys() if k.startswith('product_id_') and k.rsplit('_',1)[1].isdigit()})
             if not line_ids: line_ids=[0]
