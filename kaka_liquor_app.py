@@ -571,23 +571,24 @@ def _indexed_lines(form, prefix, fields, minimum=1):
     return lines
 
 
+def montez_branch_ids(conn):
+    """Return active branch IDs for the Montez 1 supplier and Upper Montez buyer."""
+    rows=conn.execute("SELECT id,lower(trim(name)) name FROM branches WHERE active=1").fetchall()
+    by_name={str(r['name']):int(r['id']) for r in rows}
+    return by_name.get('montez 1'),by_name.get('upper montez')
+
+
+def is_montez_supplier_invoice(conn, source_branch_id, destination_branch_id):
+    supplier_id,buyer_id=montez_branch_ids(conn)
+    return bool(supplier_id and buyer_id and int(source_branch_id)==supplier_id and int(destination_branch_id)==buyer_id)
+
+
 def sync_montez1_wholesale_prices(conn, branch_id=None):
-    """MONTEZ 1 wholesale is always Upper Montez's branch COGS (weighted average cost)."""
-    where = ' AND m.branch_id=?' if branch_id is not None else ''
-    args = (int(branch_id),) if branch_id is not None else ()
-    conn.execute(f'''UPDATE branch_stock AS m
-        SET wholesale_price=COALESCE((
-            SELECT upper.avg_cost
-            FROM branch_stock AS upper
-            JOIN products AS up ON up.id=upper.product_id
-            WHERE upper.branch_id=m.branch_id
-              AND lower(trim(up.name))='upper montez'
-            LIMIT 1
-        ), m.wholesale_price),
-        updated_at=?
-        WHERE m.product_id IN (SELECT id FROM products WHERE lower(trim(name))='montez 1'){where}''',
-        (now(), *args))
-    # Shared products are catalogue-only; all wholesale prices live in branch_stock.\n
+    """Upper Montez is retail-only; clear its unused wholesale prices."""
+    supplier_id,buyer_id=montez_branch_ids(conn)
+    if buyer_id and (branch_id is None or int(branch_id)==buyer_id):
+        conn.execute('UPDATE branch_stock SET wholesale_price=0,updated_at=? WHERE branch_id=?',(now(),buyer_id))
+
 
 def save_purchase(u, form):
     supplier=form.get('supplier','').strip()
