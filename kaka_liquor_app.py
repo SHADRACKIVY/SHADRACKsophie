@@ -760,6 +760,7 @@ def admin_update_product(u, form):
         # Product-page price edits are company-wide: synchronize every branch price
         # so Stock Report, POS and other branch-scoped views show the new prices.
         c.execute('UPDATE branch_stock SET sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE product_id=?',(sell,wholesale,reorder,ts,pid))
+        sync_montez1_wholesale_prices(c)
         core.db.audit(c,u,'UPDATE','PRODUCT',pid,f'Edited {p["product_no"] or pid}; retail_price={sell:.2f}; wholesale_price={wholesale:.2f}; reorder={reorder}; synchronized branch prices; reason={reason}')
         c.commit()
     except Exception:
@@ -1124,6 +1125,7 @@ def branch_invoice_action(u, form):
                 dst_cost=((dst_before*float(dst['avg_cost'] or 0))+(qty*cost))/dst_after if dst_after else cost
                 c.execute('UPDATE branch_stock SET qty=?,updated_at=? WHERE branch_id=? AND product_id=?',(src_after,ts,source,pid))
                 c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(dst_after,dst_cost,ts,destination,pid))
+                sync_montez1_wholesale_prices(c, destination)
                 c.execute('''INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id)
                     VALUES(?,?,?,?,?,?,?,?,?,?)''',(ts,u['id'],pid,'BRANCH_INVOICE_OUT',-qty,src_before,src_after,cost,inv['invoice_no'],source))
                 c.execute('''INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id)
@@ -1337,6 +1339,7 @@ def stock_transfer_action(u, form):
         dst_cost=((dst_before*float(dst['avg_cost'] or 0))+(qty*cost))/dst_after if dst_after else cost
         c.execute('UPDATE branch_stock SET qty=?,updated_at=? WHERE branch_id=? AND product_id=?',(src_after,ts,source,pid))
         c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,updated_at=? WHERE branch_id=? AND product_id=?',(dst_after,dst_cost,ts,dest,pid))
+        sync_montez1_wholesale_prices(c, dest)
         c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],pid,'TRANSFER_OUT',-qty,src_before,src_after,cost,row['transfer_no'],source))
         c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],pid,'TRANSFER_IN',qty,dst_before,dst_after,cost,row['transfer_no'],dest))
         c.execute("UPDATE stock_transfers SET status='APPROVED',approved_by=?,approved_at=? WHERE id=?",(u['id'],ts,transfer_id))
