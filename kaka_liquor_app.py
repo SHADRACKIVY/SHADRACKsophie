@@ -797,7 +797,8 @@ def admin_bulk_update_product_costs_prices(u, form):
                     c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',(ts,u['id'],pid,'COST_ADJUSTMENT',0,qty,qty,cost,reason,branch_id))
                 core.db.audit(c,u,'BRANCH PRICE/COGS UPDATE','BRANCH STOCK',f'{branch_id}:{pid}',f'{p["name"]}; retail {old_retail:.2f}->{retail:.2f}; wholesale {old_wholesale:.2f}->{wholesale:.2f}; avg_cost {old_cost:.2f}->{cost:.2f}; reorder {old_reorder:g}->{reorder:g}; reason={reason}')
                 changed+=1
-        sync_montez1_wholesale_prices(c, branch_id)\n        c.commit(); return changed
+        sync_montez1_wholesale_prices(c, branch_id)
+        c.commit(); return changed
     except Exception:
         c.rollback(); raise
     finally: c.close()
@@ -892,7 +893,8 @@ def record_opening_stock(u, form):
         c.execute('UPDATE branch_stock SET qty=?,avg_cost=?,buy_price=?,updated_at=? WHERE branch_id=? AND product_id=?',(qty,cost,cost,ts,branch_id,pid))
         c.execute('INSERT INTO stock_movements(movement_time,user_id,product_id,movement_type,qty,before_qty,after_qty,unit_cost,reference,branch_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
                   (ts,u['id'],pid,'OPENING_STOCK',qty,0,qty,cost,'OPENING STOCK: '+reason,branch_id))
-        sync_montez1_wholesale_prices(c, branch_id)\n        core.db.audit(c,u,'OPENING STOCK','BRANCH STOCK',f'{branch_id}:{pid}',f'{p["name"]}; qty={qty:g}; unit_cost={cost:.2f}; reason={reason}')
+        sync_montez1_wholesale_prices(c, branch_id)
+        core.db.audit(c,u,'OPENING STOCK','BRANCH STOCK',f'{branch_id}:{pid}',f'{p["name"]}; qty={qty:g}; unit_cost={cost:.2f}; reason={reason}')
         c.commit()
     except Exception:
         c.rollback()
