@@ -467,9 +467,9 @@ def layout(u, title, content, active='', subtitle='Business control center'):
     if role=='ADMIN':
         nav += [('Branch Registration','/branches'),('Branch Performance','/branch-performance'),('Cash & Paybill Statements','/financials'),(setting_label('nav_users','User Management'),'/users'),(setting_label('nav_settings','Settings'),'/settings'),('M-Pesa Monitor','/mpesa/monitor'),('Payment Recovery','/mpesa/recovery'),(setting_label('nav_ledger','Ledger & P&L'),'/ledger'),(setting_label('nav_profit_loss','Profit & Loss'),'/profit-loss'),(setting_label('nav_expense_report','Expense Report'),'/expense-report'),(setting_label('nav_backup','Backup'),'/backup'),(setting_label('nav_audit','Audit Log'),'/audit')]
     else:
-        perm_map={'/':'VIEW_DASHBOARD','/sales':'CREATE_SALE','/sales-dashboard':'VIEW_DASHBOARD','/purchases':'CREATE_PURCHASE','/expenses':'RECORD_EXPENSE','/customers':'MANAGE_CUSTOMERS','/reports':'VIEW_REPORTS','/stock-report':'VIEW_STOCK','/branch-invoices':'VIEW_STOCK','/reorder-report':'VIEW_STOCK','/live':'LIVE_MONITORING','/products':'MANAGE_PRODUCTS','/ai':'AI_ASSISTANT','/expense-report':'VIEW_REPORTS','/ledger':'VIEW_LEDGER','/profit-loss':'VIEW_LEDGER'}
+        perm_map={'/':'VIEW_DASHBOARD','/sales':'CREATE_SALE','/sales-dashboard':'VIEW_DASHBOARD','/purchases':'CREATE_PURCHASE','/expenses':'RECORD_EXPENSE','/customers':'MANAGE_CUSTOMERS','/reports':'VIEW_REPORTS','/stock-report':'VIEW_STOCK','/branch-invoices':'CREATE_SALE','/reorder-report':'VIEW_STOCK','/live':'LIVE_MONITORING','/products':'MANAGE_PRODUCTS','/ai':'AI_ASSISTANT','/expense-report':'VIEW_REPORTS','/ledger':'VIEW_LEDGER','/profit-loss':'VIEW_LEDGER'}
         if role=='MANAGEMENT': perm_map['/stock-transfers']='VIEW_STOCK'
-        nav=[(label,href) for label,href in nav if perm_map.get(href) and allowed(u,perm_map[href])]
+        nav=[(label,href) for label,href in nav if perm_map.get(href) and (allowed(u,perm_map[href]) or (href=='/branch-invoices' and allowed(u,'VIEW_STOCK')))]
         if role=='MANAGEMENT':
             if allowed(u,'VIEW_REPORTS'): nav.append(('Branch Performance','/branch-performance'))
     nav.append(('Cash → Paybill Requests','/cash-paybill-transfer'))
@@ -1018,7 +1018,11 @@ def branch_invoice_can_act_for(u, branch_id):
 
 
 def branch_invoice_action(u, form):
-    require_perm_user(u,'VIEW_STOCK')
+    requested_action=str(form.get('action','create') or 'create').strip().lower()
+    if requested_action=='create':
+        require_perm_user(u,'CREATE_SALE')
+    elif not (allowed(u,'VIEW_STOCK') or allowed(u,'CREATE_SALE')):
+        raise PermissionError('Branch invoice access is disabled for your account. Contact Administrator.')
     if os.environ.get('MONTEZ_OFFLINE_MODE','').strip()=='1':
         raise ValueError('Branch invoices require the live online MONTEZ database so both branches receive the same invoice, stock update and payment history. Reconnect to the cloud system to use this feature.')
     ensure_branch_invoice_schema()
@@ -1198,7 +1202,8 @@ def branch_invoice_action(u, form):
 
 
 def branch_invoices_page(u, query=None, message=''):
-    require_perm_user(u,'VIEW_STOCK')
+    if not (allowed(u,'VIEW_STOCK') or allowed(u,'CREATE_SALE')):
+        raise PermissionError('Branch invoice access is disabled for your account. Contact Administrator.')
     ensure_branch_invoice_schema()
     if os.environ.get('MONTEZ_OFFLINE_MODE','').strip()=='1':
         content='<section class="card"><h2>Branch Invoices & Payments</h2><div class="notice">This feature needs the live online MONTEZ database. Branch invoices, receipt approvals, payments and alerts are shared between outlets and are not saved in an isolated offline database.</div></section>'
