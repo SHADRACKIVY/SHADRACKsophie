@@ -587,16 +587,7 @@ def sync_montez1_wholesale_prices(conn, branch_id=None):
         updated_at=?
         WHERE m.product_id IN (SELECT id FROM products WHERE lower(trim(name))='montez 1'){where}''',
         (now(), *args))
-    conn.execute('''UPDATE products
-        SET wholesale_price=COALESCE((
-            SELECT AVG(upper.avg_cost)
-            FROM branch_stock AS upper
-            JOIN products AS up ON up.id=upper.product_id
-            WHERE lower(trim(up.name))='upper montez'
-        ), wholesale_price),
-        updated_at=?
-        WHERE lower(trim(name))='montez 1' ''', (now(),))
-
+    # Shared products are catalogue-only; all wholesale prices live in branch_stock.\n
 
 def save_purchase(u, form):
     supplier=form.get('supplier','').strip()
@@ -747,27 +738,33 @@ def admin_update_product_name(u, form):
 
 
 def admin_update_product(u, form):
+    """Legacy product edit: shared catalogue metadata, branch-scoped prices only."""
     if role_name(u)!='ADMIN': raise PermissionError('Administrator permission required.')
-    pid=int(form.get('product_id','0') or 0); name=form.get('name','').strip(); cat=form.get('category','').strip(); sell=float(form.get('sell_price','0') or 0); wholesale=float(form.get('wholesale_price',form.get('sell_price','0')) or 0); reorder=float(form.get('reorder_level','5') or 5); reason=form.get('reason','').strip()
-    if not reason: reason='Administrator product edit'
-    if pid<=0 or not name or not cat or sell<=0 or wholesale<=0 or reorder<0: raise ValueError('Complete the product details with positive retail and wholesale prices.')
+    pid=int(form.get('product_id','0') or 0)
+    branch_id=int(form.get('branch_id','0') or 0)
+    name=form.get('name','').strip(); cat=form.get('category','').strip()
+    sell=float(form.get('sell_price','0') or 0)
+    wholesale=float(form.get('wholesale_price',form.get('sell_price','0')) or 0)
+    reorder=float(form.get('reorder_level','5') or 5)
+    reason=form.get('reason','').strip() or 'Administrator branch-specific product edit'
+    if pid<=0 or branch_id<=0 or not name or not cat or sell<=0 or wholesale<=0 or reorder<0:
+        raise ValueError('Select a branch and complete valid product details. Prices and reorder levels are saved for that branch only.')
     c=core.db.c()
     try:
+        c.execute('BEGIN IMMEDIATE')
         p=c.execute('SELECT * FROM products WHERE id=?',(pid,)).fetchone()
         if not p: raise ValueError('Product not found.')
+        bs=c.execute('SELECT 1 FROM branch_stock WHERE product_id=? AND branch_id=?',(pid,branch_id)).fetchone()
+        if not bs: raise ValueError('This product has no stock record in the selected branch. Record its opening stock first.')
         ts=now()
-        c.execute('BEGIN IMMEDIATE')
-        c.execute('UPDATE products SET name=?,category=?,sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE id=?',(name,cat,sell,wholesale,reorder,ts,pid))
-        # Product-page price edits are company-wide: synchronize every branch price
-        # so Stock Report, POS and other branch-scoped views show the new prices.
-        c.execute('UPDATE branch_stock SET sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE product_id=?',(sell,wholesale,reorder,ts,pid))
-        sync_montez1_wholesale_prices(c)
-        core.db.audit(c,u,'UPDATE','PRODUCT',pid,f'Edited {p["product_no"] or pid}; retail_price={sell:.2f}; wholesale_price={wholesale:.2f}; reorder={reorder}; synchronized branch prices; reason={reason}')
+        c.execute('UPDATE products SET name=?,category=?,updated_at=? WHERE id=?',(name,cat,ts,pid))
+        c.execute('UPDATE branch_stock SET sell_price=?,wholesale_price=?,reorder_level=?,updated_at=? WHERE product_id=? AND branch_id=?',(sell,wholesale,reorder,ts,pid,branch_id))
+        sync_montez1_wholesale_prices(c, branch_id)
+        core.db.audit(c,u,'UPDATE','PRODUCT',pid,f'Edited {p["product_no"] or pid} in branch {branch_id}; retail_price={sell:.2f}; wholesale_price={wholesale:.2f}; reorder={reorder}; reason={reason}')
         c.commit()
     except Exception:
         c.rollback(); raise
     finally: c.close()
-
 
 
 def admin_bulk_update_product_costs_prices(u, form):
