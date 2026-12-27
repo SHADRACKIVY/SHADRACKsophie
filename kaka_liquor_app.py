@@ -2405,6 +2405,8 @@ def products_page(u, message='', query=None):
         raw=_qsval(query or {},'branch_id',''); branch_id=int(raw) if str(raw).isdigit() else 0
         if branch_id and not any(int(b['id'])==branch_id for b in branches): c.close(); raise PermissionError('Selected branch is unavailable.')
     else: branch_id=int(u.get('branch_id') or 0)
+    # Refresh Montez 1 wholesale from each branch's own Upper Montez COGS.
+    sync_montez1_wholesale_prices(c, branch_id if branch_id else None)
     rows=[dict(r) for r in c.execute('''SELECT p.*,COALESCE(bs.qty,0) branch_qty,COALESCE(bs.avg_cost,p.avg_cost) branch_cost,COALESCE(bs.sell_price,p.sell_price) branch_sell_price,COALESCE(bs.wholesale_price,p.wholesale_price) branch_wholesale_price,COALESCE(bs.reorder_level,p.reorder_level) branch_reorder,bs.product_id stock_record_id FROM products p LEFT JOIN branch_stock bs ON bs.product_id=p.id AND bs.branch_id=? ORDER BY p.active DESC,p.name''',(branch_id,)).fetchall()]; c.close()
     notice=f'<div class="flash error">{esc(message)}</div>' if message else ''
     if role=='ADMIN':
