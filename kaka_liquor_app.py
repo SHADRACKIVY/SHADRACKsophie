@@ -1654,14 +1654,35 @@ CSS = r'''
 
 
 def mpesa_live_messages(limit=8, branch_id=None):
-    """Return newest M-Pesa updates; branch staff only see STK/C2B payments tied to their branch."""
+    """Show recorded sale M-Pesa payments alongside any API/STK and C2B updates."""
     c=core.db.c(); items=[]
+    sale_scope=' AND s.branch_id=?' if branch_id is not None else ''
+    sale_args=(int(branch_id),int(limit)) if branch_id is not None else (int(limit),)
+    # Manual M-Pesa codes entered by sales staff are immediately visible here
+    # after the sale is committed. Use sale time, not API callback time.
+    sales=c.execute("""SELECT s.sold_at AS ts,sp.amount,sp.mpesa_code,
+                              s.receipt_no,b.name AS branch_name,
+                              COALESCE(u.full_name,u.username,'Salesperson') AS salesperson
+                       FROM sale_payments sp
+                       JOIN sales s ON s.id=sp.sale_id
+                       LEFT JOIN branches b ON b.id=s.branch_id
+                       LEFT JOIN users u ON u.id=s.user_id
+                       WHERE UPPER(COALESCE(sp.payment_method,''))='MPESA'
+                         AND COALESCE(sp.mpesa_code,'')<>''"""+sale_scope+
+                    " ORDER BY s.id DESC,sp.id DESC LIMIT ?",sale_args).fetchall()
+    for r in sales:
+        code=str(r['mpesa_code'] or '').strip().upper()
+        items.append({'ts':r['ts'] or '','amount':float(r['amount'] or 0),
+                      'title':'M-PESA SALE RECORDED','detail':f"Code {code} · {r['receipt_no']} · {r['branch_name'] or 'Branch'} · By {r['salesperson']}",
+                      'code':code,'source':'SALE','branch':r['branch_name'] or ''})
     stk_scope=' WHERE branch_id=?' if branch_id is not None else ''
     stk_args=(int(branch_id),int(limit)) if branch_id is not None else (int(limit),)
     stk=c.execute("""SELECT updated_at AS ts,amount,phone,status,mpesa_code,client_ref
                        FROM mpesa_stk_requests"""+stk_scope+" ORDER BY id DESC LIMIT ?",stk_args).fetchall()
+    sale_codes={str(x.get('code') or '').upper() for x in items}
     for r in stk:
         status=str(r['status'] or 'PENDING').upper(); code=r['mpesa_code'] or ''
+        if code and str(code).upper() in sale_codes: continue
         title='M-PESA PAYMENT CONFIRMED' if status in ('SUCCESS','SUCCEEDED','COMPLETED') else 'M-PESA PAYMENT UPDATE'
         detail=f"{status} · {r['phone'] or 'Phone unavailable'}"
         if code: detail += f" · Code {code}"
@@ -1671,9 +1692,12 @@ def mpesa_live_messages(limit=8, branch_id=None):
                            FROM mpesa_transactions ORDER BY id DESC LIMIT ?""",(int(limit),)).fetchall()
     else:
         c2b=c.execute("""SELECT mt.received_at AS ts,mt.amount,mt.msisdn,mt.first_name,mt.last_name,mt.trans_id,mt.status,mt.bill_ref_number
-                           FROM mpesa_transactions mt JOIN sale_payments sp ON sp.id=mt.matched_sale_payment_id JOIN sales s ON s.id=sp.sale_id
+                           FROM mpesa_transactions mt JOIN sale_payments sp ON UPPER(COALESCE(sp.mpesa_code,''))=UPPER(COALESCE(mt.trans_id,''))
+                           JOIN sales s ON s.id=sp.sale_id
                            WHERE s.branch_id=? ORDER BY mt.id DESC LIMIT ?""",(int(branch_id),int(limit))).fetchall()
     for r in c2b:
+        code=str(r['trans_id'] or '').upper()
+        if code and code in sale_codes: continue
         customer=' '.join(x for x in [(r['first_name'] or '').strip(),(r['last_name'] or '').strip()] if x) or 'Customer'
         status=str(r['status'] or 'RECEIVED').upper(); detail=f"{customer} · {r['msisdn'] or 'Phone unavailable'} · {status}"
         if r['trans_id']: detail += f" · Code {r['trans_id']}"
