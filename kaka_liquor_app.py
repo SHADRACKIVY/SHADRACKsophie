@@ -366,41 +366,56 @@ def send_file(handler, data, content_type, filename, disposition='attachment'):
 
 INSTALL_JS=r'''
 (function(){
-var promptEvent=null;
+var promptEvent=null,INSTALL_KEY='montez-pwa-installed-v1';
 function btn(){return document.getElementById('install-app-btn');}
 function note(t){var e=document.getElementById('install-help');if(e)e.textContent=t;}
-function isInstalled(){
+function savedInstalled(){try{return localStorage.getItem(INSTALL_KEY)==='yes';}catch(e){return false;}}
+function markInstalled(){try{localStorage.setItem(INSTALL_KEY,'yes');}catch(e){}}
+function standalone(){
 return !!(navigator.standalone===true ||
-matchMedia('(display-mode: standalone)').matches ||
-matchMedia('(display-mode: fullscreen)').matches ||
-matchMedia('(display-mode: minimal-ui)').matches ||
+(window.matchMedia&&matchMedia('(display-mode: standalone)').matches) ||
+(window.matchMedia&&matchMedia('(display-mode: fullscreen)').matches) ||
+(window.matchMedia&&matchMedia('(display-mode: minimal-ui)').matches) ||
 (document.referrer||'').indexOf('android-app://')===0);
 }
-function refresh(){
+function hideInstallButton(){
 var b=btn();if(!b)return;
-if(isInstalled()){b.hidden=true;b.style.display='none';b.setAttribute('aria-hidden','true');b.disabled=true;note('');}
+b.hidden=true;b.style.display='none';b.setAttribute('aria-hidden','true');b.disabled=true;
+note('');
+}
+function refresh(){
+if(standalone()){markInstalled();hideInstallButton();return true;}
+if(savedInstalled()){hideInstallButton();return true;}
+return false;
 }
 async function detectInstalledApp(){
-refresh();
-if(isInstalled())return;
+if(refresh())return;
 if(navigator.getInstalledRelatedApps){
-try{var apps=await navigator.getInstalledRelatedApps();if(apps&&apps.length){var b=btn();if(b){b.hidden=true;b.style.display='none';b.setAttribute('aria-hidden','true');b.disabled=true;}note('');}}catch(e){}
+try{
+var apps=await navigator.getInstalledRelatedApps();
+if(apps&&apps.length){markInstalled();hideInstallButton();}
+}catch(e){}
 }
 }
 addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptEvent=e;});
-addEventListener('appinstalled',function(){promptEvent=null;refresh();});
+addEventListener('appinstalled',function(){promptEvent=null;markInstalled();hideInstallButton();});
 addEventListener('pageshow',refresh);
 addEventListener('focus',refresh);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh();});
 document.addEventListener('DOMContentLoaded',function(){
 if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(e){console.warn('Service worker registration failed',e);});}
-detectInstalledApp();var b=btn();if(!b||isInstalled())return;
+detectInstalledApp();var b=btn();if(!b||refresh())return;
 b.addEventListener('click',async function(){
-if(isInstalled()){refresh();return;}
-if(promptEvent){promptEvent.prompt();try{var result=await promptEvent.userChoice;note(result.outcome==='accepted'?'Installing MONTEZ LIQUOR…':'Installation was cancelled.');}catch(e){}promptEvent=null;return;}
+if(refresh())return;
+if(promptEvent){
+var pending=promptEvent;promptEvent=null;
+try{await pending.prompt();var result=await pending.userChoice;if(result.outcome==='accepted'){note('MONTEZ is being installed. Once installation completes, this button will disappear.');}else{note('Installation was cancelled. You can install MONTEZ later from this button.');}}catch(e){note('Use the browser menu to install MONTEZ.');}
+return;
+}
 var ua=navigator.userAgent||'';
-if(/iphone|ipad|ipod/i.test(ua)){note('In Safari, tap Share, choose Add to Home Screen, then tap Add.');}
-else if(/android/i.test(ua)){note('In Chrome, open the browser menu (⋮) and choose Install app or Add to Home screen.');}
-else{note('Use the install icon in the browser address bar or menu. Chrome or Edge is recommended.');}
+if(/iphone|ipad|ipod/i.test(ua)){note('To install: tap Share in Safari, choose Add to Home Screen, then tap Add. Open MONTEZ from the new home-screen icon. The install button will not appear inside the installed app.');}
+else if(/android/i.test(ua)){note('In Chrome, open the browser menu (⋮) and choose Install app or Add to Home screen. After installation, open MONTEZ from its new icon.');}
+else{note('Use the install icon in the browser address bar or menu. After installation, open MONTEZ from its new desktop icon. Chrome or Edge is recommended.');}
 });
 });
 })();
@@ -5394,6 +5409,7 @@ MANIFEST=json.dumps({
     'theme_color':'#0d3b2f',
     'categories':['business','finance','productivity'],
     'prefer_related_applications':False,
+    'related_applications':[{'platform':'webapp','url':'https://montez-liquor.vercel.app/manifest.json'}],
     'icons':[
         {'src':'/icon-192.png','sizes':'192x192','type':'image/png','purpose':'any'},
         {'src':'/icon-512.png','sizes':'512x512','type':'image/png','purpose':'any maskable'}
