@@ -483,29 +483,29 @@ def update_settings(u, values):
     return get_settings()
 
 def user_from(h, touch=True):
+    """Resolve an authenticated API session without inactivity expiry.
+
+    MONTEZ cashiers may pause between customers or leave the POS idle while
+    serving the shop. Keep the session valid until explicit logout or account
+    deactivation; never expire it based on elapsed time.
+    """
     token=h.headers.get('X-Session-Token','')
-    if not token or token not in SESSIONS: return None
+    if not token or token not in SESSIONS:
+        return None
     entry=SESSIONS[token]
     if isinstance(entry, dict):
-        uid=entry.get('uid'); last=entry.get('last_activity', 0)
+        uid=entry.get('uid')
     else:
-        uid=entry; last=0
-    now_ts=dt.datetime.now(dt.timezone.utc).timestamp()
-    idle_seconds=max(1,int(float(get_setting('idle_timeout_minutes','60'))*60))
-    if last and now_ts-last > idle_seconds:
-        try:
-            c=db.c(); r=c.execute('SELECT * FROM users WHERE id=? AND active=1',(uid,)).fetchone()
-            if r:
-                db.audit(c,dict(r),'AUTO_LOGOUT','USER',uid,'Automatic logout after 2 minutes of inactivity')
-                c.commit()
-            c.close()
-        except Exception:
-            pass
-        SESSIONS.pop(token,None)
+        uid=entry
+    if not uid:
         return None
+    now_ts=dt.datetime.now(dt.timezone.utc).timestamp()
     if touch:
         SESSIONS[token]={'uid':uid,'last_activity':now_ts}
-    c=db.c(); r=c.execute('SELECT * FROM users WHERE id=? AND active=1',(uid,)).fetchone(); c.close(); return dict(r) if r else None
+    c=db.c()
+    r=c.execute('SELECT * FROM users WHERE id=? AND active=1',(uid,)).fetchone()
+    c.close()
+    return dict(r) if r else None
 
 def role_name(u):
     if not u: return ''
