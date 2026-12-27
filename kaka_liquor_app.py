@@ -2895,6 +2895,9 @@ def mpesa_stk_request(u, amount, phone, batch_payload=None, sequence_no=1):
     branch_mpesa_config=get_branch_mpesa_config(branch_id)
     try:
         if not c.execute('SELECT 1 FROM branches WHERE id=? AND active=1',(branch_id,)).fetchone(): raise mpesa.MpesaError('Selected branch is inactive or unavailable.')
+        requested_sale_type=str((batch_payload or {}).get('sale_type','RETAIL')).upper()
+        if requested_sale_type=='WHOLESALE' and is_upper_montez_branch(c,branch_id):
+            raise mpesa.MpesaError('Upper Montez is a retail-only branch; wholesale sales are disabled.')
         # First STK request can create the pending M-Pesa-only sale batch.
         if batch_payload and batch_payload.get('all_mpesa'):
             pid=int(batch_payload['product_id']); qty=int(batch_payload['qty']); total=float(batch_payload['total']); n=int(batch_payload['payment_count'])
