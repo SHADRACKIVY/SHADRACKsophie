@@ -1057,7 +1057,7 @@ def branch_invoice_action(u, form):
                 qty=round(float(item.get('qty') or 0),3)
                 unit_price=round(float(item.get('unit_price') or 0),2)
                 if is_montez_supplier_invoice(c,source,destination):
-                    unit_price=round(float(stock_price:= (c.execute('SELECT wholesale_price FROM branch_stock WHERE branch_id=? AND product_id=?',(source,pid)).fetchone() or {'wholesale_price':0})['wholesale_price'] or 0),2)
+                    unit_price=round(float((c.execute('SELECT wholesale_price FROM branch_stock WHERE branch_id=? AND product_id=?',(source,pid)).fetchone() or {'wholesale_price':0})['wholesale_price'] or 0),2)
                     if unit_price<=0:
                         raise ValueError('Set a valid wholesale selling price for this product in Montez 1 before issuing it to Upper Montez.')
                 if pid<=0 or qty<=0 or unit_price<=0:
