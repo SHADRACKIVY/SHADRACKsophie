@@ -5520,7 +5520,8 @@ MANIFEST=json.dumps({
     'related_applications':[{'platform':'webapp','url':'https://montez-liquor.vercel.app/manifest.json'}],
     'icons':[
         {'src':'/icon-192.png','sizes':'192x192','type':'image/png','purpose':'any'},
-        {'src':'/icon-512.png','sizes':'512x512','type':'image/png','purpose':'any maskable'}
+        {'src':'/icon-512.png','sizes':'512x512','type':'image/png','purpose':'any'},
+        {'src':'/icon-512.png','sizes':'512x512','type':'image/png','purpose':'maskable'}
     ]
 })
 LOGO='''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><defs><linearGradient id="g" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f1d28d"/><stop offset="1" stop-color="#c99635"/></linearGradient></defs><rect width="256" height="256" rx="52" fill="#0d3b2f"/><circle cx="128" cy="128" r="82" fill="url(#g)"/><path d="M103 62h50v16h-8v22c0 11 23 30 23 62 0 26-16 42-40 42s-40-16-40-42c0-32 23-51 23-62V78h-8V62z" fill="#0d3b2f"/><text x="128" y="153" text-anchor="middle" font-family="Arial" font-size="31" font-weight="900" fill="#f1d28d">ML</text></svg>'''
