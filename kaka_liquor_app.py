@@ -371,90 +371,69 @@ def send_file(handler, data, content_type, filename, disposition='attachment'):
 
 INSTALL_JS=r'''
 (function(){
-var promptEvent=null,INSTALL_KEY='montez-pwa-installed-v2';
-function btn(){return document.getElementById('install-app-btn');}
-function note(t){
-var e=document.getElementById('install-help'),b=btn();
-if(!e&&b){e=document.createElement('div');e.id='install-help';e.className='install-help';e.setAttribute('role','status');e.setAttribute('aria-live','polite');b.insertAdjacentElement('afterend',e);}
-if(e)e.textContent=t;
+var installPrompt=null;
+function button(){return document.getElementById('install-app-btn');}
+function status(message){
+var el=document.getElementById('install-help');
+if(el)el.textContent=message;
 }
-function savedInstalled(){try{return localStorage.getItem(INSTALL_KEY)==='yes';}catch(e){return false;}}
-function markInstalled(){try{localStorage.setItem(INSTALL_KEY,'yes');}catch(e){}}
-function standalone(){
-return !!(navigator.standalone===true ||
-(window.matchMedia&&matchMedia('(display-mode: standalone)').matches) ||
-(window.matchMedia&&matchMedia('(display-mode: fullscreen)').matches) ||
-(window.matchMedia&&matchMedia('(display-mode: minimal-ui)').matches) ||
-(document.referrer||'').indexOf('android-app://')===0);
+function isInstalled(){
+return navigator.standalone===true ||
+(!!(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches)) ||
+(!!(window.matchMedia&&window.matchMedia('(display-mode: fullscreen)').matches)) ||
+(!!(window.matchMedia&&window.matchMedia('(display-mode: minimal-ui)').matches)) ||
+(document.referrer||'').indexOf('android-app://')===0;
 }
-function hideInstallButton(){
-var b=btn();if(!b)return;
-b.hidden=true;b.style.display='none';b.setAttribute('aria-hidden','true');b.disabled=true;
-note('');
+function hideButton(){
+var b=button();if(!b)return;
+b.hidden=true;b.style.display='none';b.disabled=true;b.setAttribute('aria-hidden','true');
+status('');
 }
 function refresh(){
-if(standalone()){markInstalled();hideInstallButton();return true;}
-if(savedInstalled()){hideInstallButton();return true;}
+if(isInstalled()){hideButton();return true;}
 return false;
 }
-function waitForPrompt(ms){
-if(promptEvent)return Promise.resolve(true);
-return new Promise(function(resolve){
-var finished=false;
-function done(value){if(finished)return;finished=true;removeEventListener('beforeinstallprompt',onPrompt);clearTimeout(timer);resolve(value);}
-function onPrompt(){done(!!promptEvent);}
-addEventListener('beforeinstallprompt',onPrompt);
-var timer=setTimeout(function(){done(!!promptEvent);},ms);
+addEventListener('beforeinstallprompt',function(event){
+event.preventDefault();
+installPrompt=event;
+var b=button();if(b)b.disabled=false;
 });
-}
-async function detectInstalledApp(){
-if(refresh())return;
-if(navigator.getInstalledRelatedApps){
-try{
-var apps=await navigator.getInstalledRelatedApps();
-if(apps&&apps.length){markInstalled();hideInstallButton();}
-}catch(e){}
-}
-}
-addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptEvent=e;});
-addEventListener('appinstalled',function(){promptEvent=null;markInstalled();hideInstallButton();});
+addEventListener('appinstalled',function(){installPrompt=null;hideButton();});
 addEventListener('pageshow',refresh);
 addEventListener('focus',refresh);
 document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh();});
 function init(){
-var b=btn();
+var b=button();
 if('serviceWorker' in navigator){
-navigator.serviceWorker.register('/sw.js',{scope:'/'}).then(function(reg){return navigator.serviceWorker.ready;}).catch(function(e){console.warn('MONTEZ install service worker registration failed',e);});
+navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(err){console.warn('MONTEZ service worker registration failed',err);});
 }
-detectInstalledApp();
 if(!b||refresh())return;
-b.addEventListener('click',async function(){
+b.addEventListener('click',function(){
 if(refresh())return;
-b.disabled=true;
-try{
-if(!promptEvent&&'serviceWorker' in navigator){
-try{await navigator.serviceWorker.register('/sw.js',{scope:'/'});await Promise.race([navigator.serviceWorker.ready,new Promise(function(resolve){setTimeout(resolve,1800);})]);}catch(e){}
-await waitForPrompt(1800);
-}
-if(promptEvent){
-var pending=promptEvent;promptEvent=null;
-try{
-await pending.prompt();
-var result=await pending.userChoice;
-if(result.outcome==='accepted'){note('Installation accepted. Wait for MONTEZ to finish installing, then open it from your phone home screen.');}
-else{note('Installation was cancelled. Tap INSTALL MONTEZ APP again whenever you are ready.');}
-}catch(e){note('The browser could not open its install window. Use the browser menu instructions below.');}
+if(!installPrompt){
+status('Your current browser has not provided MONTEZ with its native install prompt. This browser does not allow a website to force installation.');
 return;
 }
-var ua=navigator.userAgent||'';
-if(/iphone|ipad|ipod/i.test(ua)){
-note('On iPhone: open this page in Safari, tap the Share button, choose Add to Home Screen, then tap Add. Open MONTEZ from the new home-screen icon.');
-}else if(/android/i.test(ua)){
-note('Your browser has not opened its install window. In Chrome, tap ⋮ (top or bottom menu) → Install app → Install. If Install app is missing, open this same address directly in Google Chrome (not inside WhatsApp/Facebook), reload MONTEZ, and tap INSTALL MONTEZ APP again.');
+var event=installPrompt;
+installPrompt=null;
+b.disabled=true;
+try{
+var result=event.prompt();
+Promise.resolve(result).then(function(){
+return event.userChoice;
+}).then(function(choice){
+if(choice&&choice.outcome==='accepted'){
+status('MONTEZ installation was approved. Your phone is installing the app.');
 }else{
-note('Use the Install option in your browser menu or address bar. Chrome and Edge support app installation.');
+status('Installation was cancelled. You can tap INSTALL MONTEZ APP again when ready.');
 }
-}finally{b.disabled=false;}
+}).catch(function(){
+status('Your browser could not start the native installation prompt.');
+}).finally(function(){b.disabled=false;});
+}catch(err){
+b.disabled=false;
+status('Your browser could not start the native installation prompt.');
+}
 });
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
