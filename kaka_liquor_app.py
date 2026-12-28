@@ -410,7 +410,7 @@ return navigator.serviceWorker.ready;
 }).then(function(){
 var ua=navigator.userAgent||'';
 var android= /Android/i.test(ua);
-var chromium= /Chrome\\//i.test(ua) || /Chromium\\//i.test(ua) || /CriOS\\//i.test(ua);
+var chromium= ua.indexOf('Chrome/')>=0 || ua.indexOf('Chromium/')>=0 || ua.indexOf('CriOS/')>=0;
 if(android&&chromium&&!navigator.serviceWorker.controller){
 var key='montez-pwa-control-reload';
 try{
