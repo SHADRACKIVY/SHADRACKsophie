@@ -371,9 +371,13 @@ def send_file(handler, data, content_type, filename, disposition='attachment'):
 
 INSTALL_JS=r'''
 (function(){
-var promptEvent=null,INSTALL_KEY='montez-pwa-installed-v1';
+var promptEvent=null,INSTALL_KEY='montez-pwa-installed-v2';
 function btn(){return document.getElementById('install-app-btn');}
-function note(t){var e=document.getElementById('install-help');if(e)e.textContent=t;}
+function note(t){
+var e=document.getElementById('install-help'),b=btn();
+if(!e&&b){e=document.createElement('div');e.id='install-help';e.className='install-help';e.setAttribute('role','status');e.setAttribute('aria-live','polite');b.insertAdjacentElement('afterend',e);}
+if(e)e.textContent=t;
+}
 function savedInstalled(){try{return localStorage.getItem(INSTALL_KEY)==='yes';}catch(e){return false;}}
 function markInstalled(){try{localStorage.setItem(INSTALL_KEY,'yes');}catch(e){}}
 function standalone(){
@@ -393,6 +397,16 @@ if(standalone()){markInstalled();hideInstallButton();return true;}
 if(savedInstalled()){hideInstallButton();return true;}
 return false;
 }
+function waitForPrompt(ms){
+if(promptEvent)return Promise.resolve(true);
+return new Promise(function(resolve){
+var finished=false;
+function done(value){if(finished)return;finished=true;removeEventListener('beforeinstallprompt',onPrompt);clearTimeout(timer);resolve(value);}
+function onPrompt(){done(!!promptEvent);}
+addEventListener('beforeinstallprompt',onPrompt);
+var timer=setTimeout(function(){done(!!promptEvent);},ms);
+});
+}
 async function detectInstalledApp(){
 if(refresh())return;
 if(navigator.getInstalledRelatedApps){
@@ -407,22 +421,43 @@ addEventListener('appinstalled',function(){promptEvent=null;markInstalled();hide
 addEventListener('pageshow',refresh);
 addEventListener('focus',refresh);
 document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh();});
-document.addEventListener('DOMContentLoaded',function(){
-if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(e){console.warn('Service worker registration failed',e);});}
-detectInstalledApp();var b=btn();if(!b||refresh())return;
+function init(){
+var b=btn();
+if('serviceWorker' in navigator){
+navigator.serviceWorker.register('/sw.js',{scope:'/'}).then(function(reg){return navigator.serviceWorker.ready;}).catch(function(e){console.warn('MONTEZ install service worker registration failed',e);});
+}
+detectInstalledApp();
+if(!b||refresh())return;
 b.addEventListener('click',async function(){
 if(refresh())return;
+b.disabled=true;
+try{
+if(!promptEvent&&'serviceWorker' in navigator){
+try{await navigator.serviceWorker.register('/sw.js',{scope:'/'});await Promise.race([navigator.serviceWorker.ready,new Promise(function(resolve){setTimeout(resolve,1800);})]);}catch(e){}
+await waitForPrompt(1800);
+}
 if(promptEvent){
 var pending=promptEvent;promptEvent=null;
-try{await pending.prompt();var result=await pending.userChoice;if(result.outcome==='accepted'){note('MONTEZ is being installed. Once installation completes, this button will disappear.');}else{note('Installation was cancelled. You can install MONTEZ later from this button.');}}catch(e){note('Use the browser menu to install MONTEZ.');}
+try{
+await pending.prompt();
+var result=await pending.userChoice;
+if(result.outcome==='accepted'){note('Installation accepted. Wait for MONTEZ to finish installing, then open it from your phone home screen.');}
+else{note('Installation was cancelled. Tap INSTALL MONTEZ APP again whenever you are ready.');}
+}catch(e){note('The browser could not open its install window. Use the browser menu instructions below.');}
 return;
 }
 var ua=navigator.userAgent||'';
-if(/iphone|ipad|ipod/i.test(ua)){note('To install: tap Share in Safari, choose Add to Home Screen, then tap Add. Open MONTEZ from the new home-screen icon. The install button will not appear inside the installed app.');}
-else if(/android/i.test(ua)){note('In Chrome, open the browser menu (⋮) and choose Install app or Add to Home screen. After installation, open MONTEZ from its new icon.');}
-else{note('Use the install icon in the browser address bar or menu. After installation, open MONTEZ from its new desktop icon. Chrome or Edge is recommended.');}
+if(/iphone|ipad|ipod/i.test(ua)){
+note('On iPhone: open this page in Safari, tap the Share button, choose Add to Home Screen, then tap Add. Open MONTEZ from the new home-screen icon.');
+}else if(/android/i.test(ua)){
+note('Your browser has not opened its install window. In Chrome, tap ⋮ (top or bottom menu) → Install app → Install. If Install app is missing, open this same address directly in Google Chrome (not inside WhatsApp/Facebook), reload MONTEZ, and tap INSTALL MONTEZ APP again.');
+}else{
+note('Use the Install option in your browser menu or address bar. Chrome and Edge support app installation.');
+}
+}finally{b.disabled=false;}
 });
-});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
 })();
 '''
 def toggle_login_script():
@@ -523,7 +558,7 @@ def layout(u, title, content, active='', subtitle='Business control center'):
         try: cc.close()
         except Exception: pass
     content=_switch_banner+content
-    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#123c31"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/business-logo"><link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MONTEZ"><title>{esc(title)} · {esc(name)}</title><style>{CSS}</style></head><body><header class="mobile-head"><div class="brand-mini"><img src="/business-logo"> <span>{esc(name)}</span></div><button class="menu" type="button" onclick="document.body.classList.toggle('open-nav')">☰</button></header><aside class="sidebar"><div class="brand"><img src="/business-logo"><span><b>{esc(name)}</b><small>{esc(branch or business_subtitle)}</small></span></div><nav>{nav_html}</nav><div class="side-bottom"><div class="userbox"><b>{esc(u.get('full_name',''))}</b><span>@{esc(u.get('username',''))}</span><span>{esc(role_label)}</span></div><a class="nav" href="/change-password">Change Password</a><a class="nav logout" href="/logout">LOG OUT</a></div></aside><main><header class="topbar"><div><h1>{esc(title)}</h1><div class="welcome-greeting" style="font-weight:800;color:var(--gold);margin:3px 0 5px">{esc(dashboard_greeting(u))}</div><p class="muted">{esc(name)} · {esc(business_subtitle)} · {esc(subtitle)}</p></div><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><button class="btn gold install-app-btn" id="install-app-btn" type="button">INSTALL APP</button>{offline_status_html}<div class="clock" id="clock"></div></div></header><div class="actions movement-controls" aria-label="Page navigation"><a class="btn" href="{home_href}">⌂ HOME</a><button class="btn" type="button" onclick="if(history.length>1){{history.back()}}else{{location.href='{home_href}'}}">← BACK</button><a class="btn" href="{home_href}" onclick="return confirm('Cancel this screen and return to the home screen? Unsaved form changes will be lost.')">✕ CANCEL</a></div>{flash_html(handler=None)}{credit_alert_html}{content}<footer class="app-powered">Powered by SHADYTECHSOLUTIONS @2026</footer></main>{SCANNER_MODAL}<script>{PRODUCT_SEARCH_JS}</script><script>{SCANNER_JS}</script><script>{INSTALL_JS}</script><script>(function(){{function tick(){{var e=document.getElementById('clock');if(e)e.textContent=new Date().toLocaleString('en-KE',{{timeZone:'Africa/Nairobi',dateStyle:'medium',timeStyle:'medium'}})}}tick();setInterval(tick,1000);var syncStatusBox=document.getElementById('montez-offline-sync');function refreshOfflineStatus(){{if(!syncStatusBox)return;fetch('/api/offline/status',{{cache:'no-store',credentials:'same-origin'}}).then(function(r){{return r.ok?r.json():null;}}).then(function(p){{if(!p||p.mode!=='LOCAL')return;var label=p.connected?'ONLINE · '+Number(p.pending||0)+' WAITING':'OFFLINE · '+Number(p.pending||0)+' WAITING';syncStatusBox.textContent=label;syncStatusBox.style.color=p.connected?'#176b38':'#9b3427';syncStatusBox.title=p.error||('Last successful cloud check: '+(p.last_sync_at||'Not yet checked'));}}).catch(function(){{syncStatusBox.textContent='LOCAL MODE · CLOUD UNREACHABLE';syncStatusBox.style.color='#9b3427';}});}}if(syncStatusBox){{refreshOfflineStatus();setInterval(refreshOfflineStatus,10000);}}var mpesaPollSeconds={refresh_s},currencySymbol={json.dumps(settings.get('currency','KSh'))};var mpesaQueue=[],mpesaDailyCycle=[],mpesaSeen=Object.create(null),mpesaShowing=false,mpesaFirstLoad=true,mpesaTimer=null;
+    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#123c31"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/business-logo"><link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="MONTEZ"><title>{esc(title)} · {esc(name)}</title><style>{CSS}.install-control{display:flex;flex-direction:column;align-items:stretch;max-width:210px;min-width:130px}.install-help{font-size:11px;color:#52645a;line-height:1.35;max-width:230px;text-align:left;margin-top:4px}</style></head><body><header class="mobile-head"><div class="brand-mini"><img src="/business-logo"> <span>{esc(name)}</span></div><button class="menu" type="button" onclick="document.body.classList.toggle('open-nav')">☰</button></header><aside class="sidebar"><div class="brand"><img src="/business-logo"><span><b>{esc(name)}</b><small>{esc(branch or business_subtitle)}</small></span></div><nav>{nav_html}</nav><div class="side-bottom"><div class="userbox"><b>{esc(u.get('full_name',''))}</b><span>@{esc(u.get('username',''))}</span><span>{esc(role_label)}</span></div><a class="nav" href="/change-password">Change Password</a><a class="nav logout" href="/logout">LOG OUT</a></div></aside><main><header class="topbar"><div><h1>{esc(title)}</h1><div class="welcome-greeting" style="font-weight:800;color:var(--gold);margin:3px 0 5px">{esc(dashboard_greeting(u))}</div><p class="muted">{esc(name)} · {esc(business_subtitle)} · {esc(subtitle)}</p></div><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div class="install-control"><button class="btn gold install-app-btn" id="install-app-btn" type="button">INSTALL MONTEZ APP</button><div class="install-help" id="install-help" role="status" aria-live="polite"></div></div>{offline_status_html}<div class="clock" id="clock"></div></div></header><div class="actions movement-controls" aria-label="Page navigation"><a class="btn" href="{home_href}">⌂ HOME</a><button class="btn" type="button" onclick="if(history.length>1){{history.back()}}else{{location.href='{home_href}'}}">← BACK</button><a class="btn" href="{home_href}" onclick="return confirm('Cancel this screen and return to the home screen? Unsaved form changes will be lost.')">✕ CANCEL</a></div>{flash_html(handler=None)}{credit_alert_html}{content}<footer class="app-powered">Powered by SHADYTECHSOLUTIONS @2026</footer></main>{SCANNER_MODAL}<script>{PRODUCT_SEARCH_JS}</script><script>{SCANNER_JS}</script><script>{INSTALL_JS}</script><script>(function(){{function tick(){{var e=document.getElementById('clock');if(e)e.textContent=new Date().toLocaleString('en-KE',{{timeZone:'Africa/Nairobi',dateStyle:'medium',timeStyle:'medium'}})}}tick();setInterval(tick,1000);var syncStatusBox=document.getElementById('montez-offline-sync');function refreshOfflineStatus(){{if(!syncStatusBox)return;fetch('/api/offline/status',{{cache:'no-store',credentials:'same-origin'}}).then(function(r){{return r.ok?r.json():null;}}).then(function(p){{if(!p||p.mode!=='LOCAL')return;var label=p.connected?'ONLINE · '+Number(p.pending||0)+' WAITING':'OFFLINE · '+Number(p.pending||0)+' WAITING';syncStatusBox.textContent=label;syncStatusBox.style.color=p.connected?'#176b38':'#9b3427';syncStatusBox.title=p.error||('Last successful cloud check: '+(p.last_sync_at||'Not yet checked'));}}).catch(function(){{syncStatusBox.textContent='LOCAL MODE · CLOUD UNREACHABLE';syncStatusBox.style.color='#9b3427';}});}}if(syncStatusBox){{refreshOfflineStatus();setInterval(refreshOfflineStatus,10000);}}var mpesaPollSeconds={refresh_s},currencySymbol={json.dumps(settings.get('currency','KSh'))};var mpesaQueue=[],mpesaDailyCycle=[],mpesaSeen=Object.create(null),mpesaShowing=false,mpesaFirstLoad=true,mpesaTimer=null;
 function escapeMpesa(v){{return String(v==null?'':v).replace(/[&<>"]/g,function(c){{return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];}});}}
 function showNextMpesa(){{var box=document.getElementById('mpesa-live-messages');if(!box||mpesaShowing)return;var stage=box.querySelector('.mpesa-live-stage');if(!stage)return;if(!mpesaQueue.length&&mpesaDailyCycle.length){{mpesaQueue=mpesaDailyCycle.slice();}}if(!mpesaQueue.length){{stage.innerHTML='<div class="mpesa-live-empty">No M-Pesa sales recorded today yet.</div>';return;}}var item=mpesaQueue.shift();mpesaShowing=true;stage.innerHTML='<div class="mpesa-live-item mpesa-enter"><span class="mpesa-live-dot pulse"></span><div class="mpesa-live-main"><b>'+escapeMpesa(item.title)+'</b><span>'+escapeMpesa(item.ts)+' · '+escapeMpesa(item.detail)+'</span></div><span class="mpesa-live-amt">'+currencySymbol+' '+Number(item.amount||0).toLocaleString('en-KE',{{minimumFractionDigits:2,maximumFractionDigits:2}})+'</span></div>';var card=stage.querySelector('.mpesa-live-item');mpesaTimer=setTimeout(function(){{if(card){{card.classList.remove('mpesa-enter');card.classList.add('mpesa-exit');}}setTimeout(function(){{mpesaShowing=false;showNextMpesa();}},420);}},4200);}}
 function paintMpesaLive(payload){{if(!payload)return;var items=payload.messages||[];var incoming=mpesaFirstLoad?items.slice().reverse():items.slice().reverse();incoming.forEach(function(item){{var key=String(item.id||((item.code||'')+'|'+(item.ts||'')));if(!key||mpesaSeen[key])return;mpesaSeen[key]=true;mpesaQueue.push(item);mpesaDailyCycle.push(item);}});mpesaFirstLoad=false;showNextMpesa();}}
