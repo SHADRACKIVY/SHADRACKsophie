@@ -302,8 +302,8 @@ class DB:
             'report_footer':'Powered by SHADYTECHSOLUTIONS',
             'dashboard_enabled':'YES',
             'currency':'KSh',
-            'idle_timeout_seconds':'3600',
-            'idle_timeout_minutes':'60',
+            'idle_timeout_seconds':'0',
+            'idle_timeout_minutes':'0',
             'live_refresh_seconds':'5',
             'default_reorder_level':'5',
             'default_unit':'bottle',
@@ -355,6 +355,8 @@ class DB:
         # One-time migration from the former two-minute default to one hour; preserve later administrator choices.
         c.execute("UPDATE settings SET value='60',updated_at=? WHERE key='idle_timeout_minutes' AND value='2'",(t,))
         c.execute("UPDATE settings SET value='3600',updated_at=? WHERE key='idle_timeout_seconds' AND value='120'",(t,))
+        # MONTEZ does not automatically sign users out for inactivity; keep both legacy settings disabled.
+        c.execute("UPDATE settings SET value='0',updated_at=? WHERE key IN ('idle_timeout_seconds','idle_timeout_minutes') AND value<>'0'",(t,))
         # MONTEZ rebrand migration: update only legacy built-in KAKA defaults.
         # Preserve administrator-customized settings and all historical transaction records.
         c.execute("UPDATE settings SET value='MONTEZ LIQUOR',updated_at=? WHERE key='business_name' AND value IN ('KAKA LIQUOR WINES AND SPIRIT','KAKA LIQUOR')",(t,))
