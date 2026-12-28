@@ -405,7 +405,24 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden)refr
 function init(){
 var b=button();
 if('serviceWorker' in navigator){
-navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(err){console.warn('MONTEZ service worker registration failed',err);});
+navigator.serviceWorker.register('/sw.js',{scope:'/'}).then(function(){
+return navigator.serviceWorker.ready;
+}).then(function(){
+var ua=navigator.userAgent||'';
+var android= /Android/i.test(ua);
+var chromium= /Chrome\\//i.test(ua) || /Chromium\\//i.test(ua) || /CriOS\\//i.test(ua);
+if(android&&chromium&&!navigator.serviceWorker.controller){
+var key='montez-pwa-control-reload';
+try{
+if(!sessionStorage.getItem(key)){
+sessionStorage.setItem(key,'1');
+location.reload();
+}
+}catch(e){}
+}else{
+try{sessionStorage.removeItem('montez-pwa-control-reload');}catch(e){}
+}
+}).catch(function(err){console.warn('MONTEZ service worker registration/activation failed',err);});
 }
 if(!b||refresh())return;
 b.addEventListener('click',function(){
