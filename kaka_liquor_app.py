@@ -2305,7 +2305,8 @@ def customers_page(u,query=None,csrf=''):
     branch_credit_rows=[]
     try:
         ensure_branch_invoice_schema()
-        bsql='''SELECT i.invoice_no,i.total,i.due_date,i.created_at,i.payment_terms,sb.name source_name,db.name destination_name,COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id),0) paid FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='APPROVED'''\n        bargs=()
+        bsql='''SELECT i.invoice_no,i.total,i.due_date,i.created_at,i.payment_terms,sb.name source_name,db.name destination_name,COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id),0) paid FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='APPROVED'''
+        bargs=()
         if branch_id is not None:
             bsql+=' AND i.source_branch_id=?'; bargs=(int(branch_id),)
         bsql+=' ORDER BY i.id DESC LIMIT 200'
