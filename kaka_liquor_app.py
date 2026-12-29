@@ -1060,8 +1060,23 @@ def ensure_branch_invoice_schema():
             payment_method TEXT NOT NULL,
             reference TEXT NOT NULL DEFAULT '',
             payment_date TEXT NOT NULL,
-            user_id INTEGER NOT NULL REFERENCES users(id)
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            status TEXT NOT NULL DEFAULT 'CONFIRMED',
+            reviewed_by INTEGER REFERENCES users(id),
+            reviewed_at TEXT,
+            review_note TEXT NOT NULL DEFAULT ''
         )""")
+        # Safe in-place migration: historic payments remain confirmed; new submissions are pending.
+        payment_columns={str(x['name']) for x in c.execute('PRAGMA table_info(branch_invoice_payments)').fetchall()}
+        for column,definition in (
+            ('status',"TEXT NOT NULL DEFAULT 'CONFIRMED'"),
+            ('reviewed_by','INTEGER REFERENCES users(id)'),
+            ('reviewed_at','TEXT'),
+            ('review_note',"TEXT NOT NULL DEFAULT ''")
+        ):
+            if column not in payment_columns:
+                c.execute(f'ALTER TABLE branch_invoice_payments ADD COLUMN {column} {definition}')
+        c.execute("CREATE INDEX IF NOT EXISTS idx_branch_invoice_payments_status ON branch_invoice_payments(status,invoice_id)")
         c.execute("""CREATE TABLE IF NOT EXISTS branch_invoice_events(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             invoice_id INTEGER NOT NULL REFERENCES branch_invoices(id),
@@ -1277,15 +1292,40 @@ def branch_invoice_action(u, form):
                     UNION ALL SELECT 1 FROM mpesa_stk_requests WHERE UPPER(COALESCE(mpesa_code,''))=? LIMIT 1''',
                     (reference,reference,reference,reference,reference)).fetchone()
                 if duplicate: raise ValueError('That payment reference has already been recorded. Check the M-Pesa/bank reference before retrying.')
-            c.execute('''INSERT INTO branch_invoice_payments(invoice_id,amount,payment_method,reference,payment_date,user_id)
-                VALUES(?,?,?,?,?,?)''',(invoice_id,amount,method,reference,ts,u['id']))
-            new_paid=round(paid+amount,2); new_balance=max(0,round(float(inv['total'])-new_paid,2))
-            status='PAID' if new_balance<=0.009 else 'PART PAID'
-            message=f'{inv["invoice_no"]}: {money(amount)} payment recorded by {u.get("full_name") or u.get("username")} ({method}{": "+reference if reference else ""}). {status}; outstanding balance {money(new_balance)}.'
-            branch_invoice_event(c,invoice_id,'PAYMENT',message,u,destination)
-            core.db.audit(c,u,'PAYMENT','BRANCH INVOICE',inv['invoice_no'],f'branch={destination}; amount={amount:.2f}; method={method}; reference={reference}; balance={new_balance:.2f}; payment_status={status}')
+            c.execute('''INSERT INTO branch_invoice_payments(invoice_id,amount,payment_method,reference,payment_date,user_id,status)
+                VALUES(?,?,?,?,?,?,'PENDING')''',(invoice_id,amount,method,reference,ts,u['id']))
+            message=f'{inv["invoice_no"]}: {money(amount)} payment submitted by {u.get("full_name") or u.get("username")} at {destination} ({method}{": "+reference if reference else ""}). Awaiting confirmation by the issuing branch.'
+            branch_invoice_event(c,invoice_id,'PAYMENT_SUBMITTED',message,u,destination)
+            core.db.audit(c,u,'PAYMENT_SUBMIT','BRANCH INVOICE',inv['invoice_no'],f'destination={destination}; amount={amount:.2f}; method={method}; reference={reference}; status=PENDING; balance_unchanged')
             c.commit()
-            return f'{money(amount)} recorded against {inv["invoice_no"]}. {status}; remaining balance {money(new_balance)}. Both branches can see the payment and the permanent invoice history.'
+            return f'{money(amount)} submitted against {inv["invoice_no"]}. It is PENDING; the issuing branch must confirm receipt before the balance changes.'
+        if action in ('confirm_payment','reject_payment'):
+            if not branch_invoice_can_act_for(u,source):
+                raise PermissionError('Only the issuing branch can confirm or reject payment received for this invoice.')
+            payment_id=int(form.get('payment_id','0') or 0)
+            payment=c.execute('SELECT * FROM branch_invoice_payments WHERE id=? AND invoice_id=?'+lock,(payment_id,invoice_id)).fetchone()
+            if not payment: raise ValueError('Pending invoice payment was not found.')
+            if str(payment['status'] or 'CONFIRMED')!='PENDING':
+                raise ValueError('This payment has already been reviewed. Refresh the invoice history.')
+            note=str(form.get('review_note','') or '').strip()
+            if action=='reject_payment':
+                if len(note)<5: raise ValueError('Enter a reason of at least 5 characters when rejecting a payment.')
+                cur=c.execute("UPDATE branch_invoice_payments SET status='REJECTED',reviewed_by=?,reviewed_at=?,review_note=? WHERE id=? AND status='PENDING'",(u['id'],ts,note,payment_id))
+                if cur.rowcount!=1: raise ValueError('This payment was already reviewed by another user.')
+                branch_invoice_event(c,invoice_id,'PAYMENT_REJECTED',f'{inv["invoice_no"]}: payment of {money(payment["amount"])} was rejected by issuing branch. Reason: {note}. Invoice balance unchanged.',u,source)
+                core.db.audit(c,u,'PAYMENT_REJECT','BRANCH INVOICE',inv['invoice_no'],f'payment_id={payment_id}; amount={float(payment["amount"]):.2f}; reason={note}; balance_unchanged')
+                c.commit()
+                return f'Payment rejected. The invoice balance remains unchanged and the receiving branch has been notified.'
+            cur=c.execute("UPDATE branch_invoice_payments SET status='CONFIRMED',reviewed_by=?,reviewed_at=?,review_note=? WHERE id=? AND status='PENDING'",(u['id'],ts,note,payment_id))
+            if cur.rowcount!=1: raise ValueError('This payment was already confirmed by another user.')
+            paid_row=c.execute("SELECT COALESCE(SUM(amount),0) paid FROM branch_invoice_payments WHERE invoice_id=? AND status='CONFIRMED'",(invoice_id,)).fetchone()
+            confirmed_paid=round(float(paid_row['paid'] or 0),2)
+            new_balance=max(0,round(float(inv['total'])-confirmed_paid,2))
+            payment_status='PAID' if new_balance<=0.009 else ('PART PAID' if confirmed_paid>0 else 'UNPAID')
+            branch_invoice_event(c,invoice_id,'PAYMENT_CONFIRMED',f'{inv["invoice_no"]}: issuing branch confirmed receipt of {money(payment["amount"])} ({payment["payment_method"]}{": "+payment["reference"] if payment["reference"] else ""}). {payment_status}; outstanding balance {money(new_balance)}.',u,source)
+            core.db.audit(c,u,'PAYMENT_CONFIRM','BRANCH INVOICE',inv['invoice_no'],f'payment_id={payment_id}; amount={float(payment["amount"]):.2f}; confirmed_by_source={source}; confirmed_paid={confirmed_paid:.2f}; balance={new_balance:.2f}')
+            c.commit()
+            return f'Payment confirmed. {payment_status}; outstanding balance {money(new_balance)}.'
         raise ValueError('Unknown branch invoice action.')
     except Exception:
         c.rollback()
@@ -1325,7 +1365,7 @@ def branch_invoices_page(u, query=None, message=''):
             invoice_where='(i.source_branch_id=? OR i.destination_branch_id=?)'; invoice_args=(selected,selected)
         invoices=[dict(r) for r in c.execute(f'''SELECT i.*,sb.name source_name,db.name destination_name,
             u.full_name created_by_name,COALESCE(a.full_name,'') approved_by_name,
-            COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id),0) paid_amount
+            COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id AND p.status='CONFIRMED'),0) paid_amount
             FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id
             JOIN branches db ON db.id=i.destination_branch_id JOIN users u ON u.id=i.created_by
             LEFT JOIN users a ON a.id=i.approved_by
@@ -1356,10 +1396,18 @@ def branch_invoices_page(u, query=None, message=''):
             status_label='OVERDUE' if overdue else str(inv['status'])
             action_html=''
             can_receive=branch_invoice_can_act_for(u,int(inv['destination_branch_id']))
+            can_issue=branch_invoice_can_act_for(u,int(inv['source_branch_id']))
             if inv['status']=='PENDING' and can_receive:
                 action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="discrepancy"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><select name="discrepancy_type"><option value="SHORT">LESS / SHORT DELIVERED</option><option value="EXCESS">EXCESS DELIVERED</option><option value="MIXED">BOTH SHORT & EXCESS</option></select><input name="discrepancy_details" required minlength="5" placeholder="Product + invoiced qty + actual qty" style="min-width:190px"><button class="btn">SEND BACK TO ISSUER</button></form><form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="approve"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><button class="btn gold">VERIFY & APPROVE RECEIPT</button></form><form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="reject"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input name="rejection_reason" required minlength="5" placeholder="Reason to reject" style="min-width:150px"><button class="btn danger">REJECT</button></form>'''
             elif inv['status']=='APPROVED' and balance>0.009 and can_receive:
-                action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="payment"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input type="number" name="amount" min="0.01" max="{balance:.2f}" step="0.01" value="{balance:.2f}" required style="width:120px" aria-label="Payment amount"><select name="payment_method"><option value="CASH">CASH</option><option value="MPESA">M-PESA</option><option value="BANK">BANK</option><option value="OTHER">OTHER</option></select><input name="reference" placeholder="M-Pesa / bank reference" style="min-width:145px"><button class="btn gold">RECORD PAYMENT</button></form>'''
+                action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="payment"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input type="number" name="amount" min="0.01" max="{balance:.2f}" step="0.01" value="{balance:.2f}" required style="width:120px" aria-label="Payment amount"><select name="payment_method"><option value="CASH">CASH</option><option value="MPESA">M-PESA</option><option value="BANK">BANK</option><option value="OTHER">OTHER</option></select><input name="reference" placeholder="M-Pesa / bank reference" style="min-width:145px"><button class="btn gold">SUBMIT PAYMENT FOR CONFIRMATION</button></form>'''
+            elif inv['status']=='APPROVED' and can_issue:
+                pending=c.execute("SELECT id,amount,payment_method,reference,payment_date,user_id FROM branch_invoice_payments WHERE invoice_id=? AND status='PENDING' ORDER BY id",(int(inv['id']),)).fetchall()
+                if pending:
+                    forms=[]
+                    for pay in pending:
+                        forms.append(f'''<div class="notice" style="margin:6px 0">Payment awaiting your confirmation: {money(pay['amount'])} · {esc(pay['payment_method'])} · Ref: {esc(pay['reference'] or '—')} · Submitted: {esc(pay['payment_date'])}<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input type="hidden" name="payment_id" value="{int(pay['id'])}"><button class="btn gold" name="action" value="confirm_payment">CONFIRM PAYMENT RECEIVED</button><input name="review_note" minlength="5" placeholder="Reason if rejecting" style="min-width:145px"><button class="btn danger" name="action" value="reject_payment">REJECT PAYMENT</button></form></div>''')
+                    action_html=''.join(forms)
             elif inv['status']=='REJECTED':
                 action_html=f'<span class="muted">Rejected: {esc(inv.get("rejection_reason") or "No reason supplied")}</span>'
             invoice_rows.append([esc(inv['created_at']),f'<b>{esc(inv["invoice_no"])}</b><div class="muted">{esc(inv["memo"] or "")}</div>',esc(inv['source_name']),esc(inv['destination_name']),esc(summary or 'No item details'),money(inv['total']),money(paid),money(balance),esc(inv['payment_terms']),esc(pay_status),esc(status_label),action_html or '—'])
@@ -1372,11 +1420,17 @@ def branch_invoices_page(u, query=None, message=''):
             WHERE {event_where} ORDER BY e.id DESC LIMIT 100''',event_args).fetchall()]
         event_table=html_table(['Time','Invoice','Event','Update / Alert','Recorded By','Branch'],[[esc(e['created_at']),esc(e['invoice_no']),esc(e['event_type']),esc(e['message']),esc(e['actor']),esc(e['actor_branch'])] for e in events],'No branch alerts yet.')
         payment_where='1=1' if branch_filter is None and role in ('ADMIN','MANAGEMENT') else '(i.source_branch_id=? OR i.destination_branch_id=?)'
-        payments=[dict(r) for r in c.execute(f'''SELECT p.payment_date,i.invoice_no,sb.name source_name,db.name destination_name,p.amount,p.payment_method,p.reference,u.full_name paid_by
+        payments=[dict(r) for r in c.execute(f'''SELECT p.id,p.payment_date,i.id invoice_id,i.invoice_no,sb.name source_name,db.name destination_name,p.amount,p.payment_method,p.reference,p.status,p.review_note,u.full_name paid_by
             FROM branch_invoice_payments p JOIN branch_invoices i ON i.id=p.invoice_id
             JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id
             JOIN users u ON u.id=p.user_id WHERE {payment_where} ORDER BY p.id DESC LIMIT 100''',event_args).fetchall()]
-        payment_table=html_table(['Paid At','Invoice','From','To','Amount','Method','Reference','Recorded By'],[[esc(p['payment_date']),esc(p['invoice_no']),esc(p['source_name']),esc(p['destination_name']),money(p['amount']),esc(p['payment_method']),esc(p['reference'] or '—'),esc(p['paid_by'])] for p in payments],'No branch payments recorded yet.')
+        payment_rows=[]
+        for p in payments:
+            review_action=''
+            if p['status']=='PENDING' and branch_invoice_can_act_for(u,int(next((x['source_branch_id'] for x in invoices if int(x['id'])==int(p['invoice_id'])),0))):
+                review_action=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="invoice_id" value="{int(p['invoice_id'])}"><input type="hidden" name="payment_id" value="{int(p['id'])}"><button class="btn gold" name="action" value="confirm_payment">CONFIRM PAYMENT RECEIVED</button><input name="review_note" minlength="5" placeholder="Reason if rejecting"><button class="btn danger" name="action" value="reject_payment">REJECT</button></form>'''
+            payment_rows.append([esc(p['payment_date']),esc(p['invoice_no']),esc(p['source_name']),esc(p['destination_name']),money(p['amount']),esc(p['payment_method']),esc(p['reference'] or '—'),esc(p['paid_by']),esc(p['status']),review_action or esc(p['review_note'] or '—')])
+        payment_table=html_table(['Submitted At','Invoice','From','To','Amount','Method','Reference','Submitted By','Status','Issuer Action'],payment_rows,'No branch payments recorded yet.')
     finally:
         c.close()
     notice=f'<div class="flash error">{esc(message)}</div>' if message else ''
@@ -1410,7 +1464,7 @@ root.addEventListener('submit',function(e){var items=[];Array.prototype.forEach.
 var terms=document.getElementById('branch-invoice-terms'),due=document.getElementById('branch-invoice-due');if(terms&&due)terms.addEventListener('change',function(){due.required=terms.value==='CREDIT';});if(terms&&due)due.required=terms.value==='CREDIT';
 })();
 </script>'''
-    content=f'''{selector}{notice}<section class="card"><div class="section-head"><h2>Branch Position</h2><span class="pill">LIVE SHARED BALANCES</span></div><div class="grid three"><div class="card metric"><div class="muted">PENDING RECEIPTS</div><div class="v">{pending_receipts}</div></div><div class="card metric"><div class="muted">OUTSTANDING OWED TO THIS BRANCH</div><div class="v">{money(receivable_total)}</div></div><div class="card metric"><div class="muted">OUTSTANDING THIS BRANCH OWES</div><div class="v">{money(payable_total)}</div></div></div><p class="muted">Amounts are calculated from approved branch invoices and recorded payments. For Administrator / Management, use the branch selector above to view an outlet's position, or leave it on company-wide view.</p></section>{create_section}<section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Invoice Register</h2><span class="pill">PAID AND UNPAID HISTORY RETAINED</span></div>{invoice_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Payments Received / Made</h2><span class="pill">PAYMENT AUDIT TRAIL</span></div>{payment_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Alerts & Communication History</h2><span class="pill">BOTH BRANCHES</span></div>{event_table}</section>{script}'''
+    content=f'''{selector}{notice}<section class="card"><div class="section-head"><h2>Branch Position</h2><span class="pill">LIVE SHARED BALANCES</span></div><div class="grid three"><div class="card metric"><div class="muted">PENDING RECEIPTS</div><div class="v">{pending_receipts}</div></div><div class="card metric"><div class="muted">OUTSTANDING OWED TO THIS BRANCH</div><div class="v">{money(receivable_total)}</div></div><div class="card metric"><div class="muted">OUTSTANDING THIS BRANCH OWES</div><div class="v">{money(payable_total)}</div></div></div><p class="muted">Amounts are calculated from approved branch invoices and recorded payments. For Administrator / Management, use the branch selector above to view an outlet's position, or leave it on company-wide view.</p></section>{create_section}<section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Invoice Register</h2><span class="pill">PAID AND UNPAID HISTORY RETAINED</span></div>{invoice_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Payments Received / Made</h2><span class="pill">SENDER CONFIRMATION REQUIRED</span></div>{payment_table}</section><section class="card" style="margin-top:14px"><div class="section-head"><h2>Branch Alerts & Communication History</h2><span class="pill">BOTH BRANCHES</span></div>{event_table}</section>{script}'''
     return layout(u,'Branch Invoices & Payments',content,'/branch-invoices','Branch invoices, receipt approvals, branch credit balances and permanent payment history')
 
 
