@@ -1160,6 +1160,22 @@ def branch_invoice_action(u, form):
         inv=c.execute('SELECT * FROM branch_invoices WHERE id=?'+lock,(invoice_id,)).fetchone()
         if not inv: raise ValueError('Branch invoice not found.')
         source=int(inv['source_branch_id']); destination=int(inv['destination_branch_id'])
+        if action=='discrepancy':
+            if not branch_invoice_can_act_for(u,destination):
+                raise PermissionError('Only the receiving branch can report goods discrepancies.')
+            if inv['status']!='PENDING':
+                raise ValueError('Only pending invoices can be checked or sent back.')
+            detail=str(form.get('discrepancy_details','') or '').strip()
+            kind=str(form.get('discrepancy_type','SHORT')).upper()
+            if kind not in ('SHORT','EXCESS','MIXED'):
+                raise ValueError('Select whether the delivery is short, excess or has both differences.')
+            if len(detail)<5:
+                raise ValueError('Describe the product and quantity difference before sending it back.')
+            message=f'{inv[\"invoice_no\"]} SENT BACK FOR GOODS RECONCILIATION ({kind}) by receiving branch: {detail}. Invoice remains PENDING; no stock has moved.'
+            branch_invoice_event(c,invoice_id,'DISCREPANCY',message,u,destination)
+            core.db.audit(c,u,'SEND_BACK','BRANCH INVOICE',inv['invoice_no'],f'type={kind}; details={detail}; stock unchanged')
+            c.commit()
+            return f'Goods discrepancy sent back to {source} for {inv[\"invoice_no\"]}. The invoice remains pending and stock has not moved.'
         if action in ('approve','reject'):
             if not branch_invoice_can_act_for(u,destination):
                 raise PermissionError('Only an authorised employee assigned to the receiving branch can approve or reject this delivery.')
@@ -1315,7 +1331,7 @@ def branch_invoices_page(u, query=None, message=''):
             action_html=''
             can_receive=branch_invoice_can_act_for(u,int(inv['destination_branch_id']))
             if inv['status']=='PENDING' and can_receive:
-                action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="approve"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><button class="btn gold">VERIFY & APPROVE RECEIPT</button></form><form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="reject"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input name="rejection_reason" required minlength="5" placeholder="Reason to reject" style="min-width:150px"><button class="btn danger">REJECT</button></form>'''
+                action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="discrepancy"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><select name="discrepancy_type"><option value="SHORT">LESS / SHORT DELIVERED</option><option value="EXCESS">EXCESS DELIVERED</option><option value="MIXED">BOTH SHORT & EXCESS</option></select><input name="discrepancy_details" required minlength="5" placeholder="Product + invoiced qty + actual qty" style="min-width:190px"><button class="btn">SEND BACK TO ISSUER</button></form><form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="approve"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><button class="btn gold">VERIFY & APPROVE RECEIPT</button></form><form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="reject"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input name="rejection_reason" required minlength="5" placeholder="Reason to reject" style="min-width:150px"><button class="btn danger">REJECT</button></form>'''
             elif inv['status']=='APPROVED' and balance>0.009 and can_receive:
                 action_html=f'''<form method="post" action="/branch-invoices" class="inline-actions">{csrf_input(CURRENT_HANDLER)}<input type="hidden" name="action" value="payment"><input type="hidden" name="invoice_id" value="{int(inv['id'])}"><input type="number" name="amount" min="0.01" max="{balance:.2f}" step="0.01" value="{balance:.2f}" required style="width:120px" aria-label="Payment amount"><select name="payment_method"><option value="CASH">CASH</option><option value="MPESA">M-PESA</option><option value="BANK">BANK</option><option value="OTHER">OTHER</option></select><input name="reference" placeholder="M-Pesa / bank reference" style="min-width:145px"><button class="btn gold">RECORD PAYMENT</button></form>'''
             elif inv['status']=='REJECTED':
