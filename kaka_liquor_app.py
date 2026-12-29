@@ -1067,7 +1067,8 @@ def ensure_branch_invoice_schema():
             review_note TEXT NOT NULL DEFAULT ''
         )""")
         # Safe in-place migration: historic payments remain confirmed; new submissions are pending.
-        payment_columns={str(x['name']) for x in c.execute('PRAGMA table_info(branch_invoice_payments)').fetchall()}
+        payment_columns=({str(x['column_name']) for x in c.execute("SELECT column_name FROM information_schema.columns WHERE table_name='branch_invoice_payments'").fetchall()}
+            if core.db.is_postgres else {str(x['name']) for x in c.execute('PRAGMA table_info(branch_invoice_payments)').fetchall()})
         for column,definition in (
             ('status',"TEXT NOT NULL DEFAULT 'CONFIRMED'"),
             ('reviewed_by','INTEGER REFERENCES users(id)'),
