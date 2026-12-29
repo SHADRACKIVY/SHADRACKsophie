@@ -547,21 +547,21 @@ def layout(u, title, content, active='', subtitle='Business control center'):
         bc=core.db.c()
         branch_id=int(u.get('branch_id') or 0)
         if role in ('ADMIN','MANAGEMENT'):
-            pending_rows=bc.execute(\"\"\"SELECT i.id,i.invoice_no,sb.name source_name,db.name destination_name,i.total,i.created_at FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' ORDER BY i.id DESC LIMIT 12\"\"\").fetchall()
-            returned_rows=bc.execute(\"\"\"SELECT DISTINCT i.id,i.invoice_no,sb.name source_name,db.name destination_name,e.message FROM branch_invoice_events e JOIN branch_invoices i ON i.id=e.invoice_id JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' AND e.event_type='DISCREPANCY' ORDER BY i.id DESC LIMIT 12\"\"\").fetchall()
+            pending_rows=bc.execute('''SELECT i.id,i.invoice_no,sb.name source_name,db.name destination_name,i.total,i.created_at FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' ORDER BY i.id DESC LIMIT 12''').fetchall()
+            returned_rows=bc.execute('''SELECT DISTINCT i.id,i.invoice_no,sb.name source_name,db.name destination_name,e.message FROM branch_invoice_events e JOIN branch_invoices i ON i.id=e.invoice_id JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' AND e.event_type='DISCREPANCY' ORDER BY i.id DESC LIMIT 12''').fetchall()
         elif branch_id:
-            pending_rows=bc.execute(\"\"\"SELECT i.id,i.invoice_no,sb.name source_name,db.name destination_name,i.total,i.created_at FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' AND i.destination_branch_id=? ORDER BY i.id DESC LIMIT 12\"\"\",(branch_id,)).fetchall()
-            returned_rows=bc.execute(\"\"\"SELECT DISTINCT i.id,i.invoice_no,sb.name source_name,db.name destination_name,e.message FROM branch_invoice_events e JOIN branch_invoices i ON i.id=e.invoice_id JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' AND i.source_branch_id=? AND e.event_type='DISCREPANCY' ORDER BY i.id DESC LIMIT 12\"\"\",(branch_id,)).fetchall()
+            pending_rows=bc.execute('''SELECT i.id,i.invoice_no,sb.name source_name,db.name destination_name,i.total,i.created_at FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' AND i.destination_branch_id=? ORDER BY i.id DESC LIMIT 12''',(branch_id,)).fetchall()
+            returned_rows=bc.execute('''SELECT DISTINCT i.id,i.invoice_no,sb.name source_name,db.name destination_name,e.message FROM branch_invoice_events e JOIN branch_invoices i ON i.id=e.invoice_id JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='PENDING' AND i.source_branch_id=? AND e.event_type='DISCREPANCY' ORDER BY i.id DESC LIMIT 12''',(branch_id,)).fetchall()
         else:
             pending_rows=[]; returned_rows=[]
         bc.close()
         if pending_rows or returned_rows:
             bits=[]
             if pending_rows:
-                bits.append('<h3>GOODS RECEIPT AWAITING CHECK</h3><ul>'+''.join(f'<li><b>{esc(r[\"invoice_no\"])}</b> · {esc(r[\"source_name\"])} → {esc(r[\"destination_name\"])} · {money(r[\"total\"])} · <a href=\"/branch-invoices\">CHECK PRODUCTS & APPROVE</a></li>' for r in pending_rows)+'</ul>')
+                bits.append('<h3>GOODS RECEIPT AWAITING CHECK</h3><ul>'+''.join(f'<li><b>{esc(r.get("invoice_no"))}</b> · {esc(r.get("source_name"))} → {esc(r.get("destination_name"))} · {money(r.get("total"))} · <a href="/branch-invoices">CHECK PRODUCTS & APPROVE</a></li>' for r in pending_rows)+'</ul>')
             if returned_rows:
-                bits.append('<h3>INVOICES SENT BACK FOR CORRECTION</h3><ul>'+''.join(f'<li><b>{esc(r[\"invoice_no\"])}</b> · {esc(r[\"destination_name\"])} reported: {esc(r[\"message\"])} · <a href=\"/branch-invoices\">REVIEW INVOICE</a></li>' for r in returned_rows)+'</ul>')
-            branch_invoice_alert_html='<section class=\"card\" role=\"alert\" style=\"margin:12px 0;border:2px solid #b7791f;background:#fff8e8\"><div class=\"section-head\"><h2>BRANCH INVOICE ALERTS</h2><span class=\"pill\">ACTION REQUIRED</span></div>'+''.join(bits)+'</section>'
+                bits.append('<h3>INVOICES SENT BACK FOR CORRECTION</h3><ul>'+''.join(f'<li><b>{esc(r.get("invoice_no"))}</b> · {esc(r.get("destination_name"))} reported: {esc(r.get("message"))} · <a href="/branch-invoices">REVIEW INVOICE</a></li>' for r in returned_rows)+'</ul>')
+            branch_invoice_alert_html='<section class="card" role="alert" style="margin:12px 0;border:2px solid #b7791f;background:#fff8e8"><div class="section-head"><h2>BRANCH INVOICE ALERTS</h2><span class="pill">ACTION REQUIRED</span></div>'+''.join(bits)+'</section>'
     except Exception:
         try: bc.close()
         except Exception: pass
@@ -1196,11 +1196,12 @@ def branch_invoice_action(u, form):
                 raise ValueError('Select whether the delivery is short, excess or has both differences.')
             if len(detail)<5:
                 raise ValueError('Describe the product and quantity difference before sending it back.')
-            message=f'{inv[\"invoice_no\"]} SENT BACK FOR GOODS RECONCILIATION ({kind}) by receiving branch: {detail}. Invoice remains PENDING; no stock has moved.'
+            invoice_no=str(inv['invoice_no'])
+            message=f'{invoice_no} SENT BACK FOR GOODS RECONCILIATION ({kind}) by receiving branch: {detail}. Invoice remains PENDING; no stock has moved.'
             branch_invoice_event(c,invoice_id,'DISCREPANCY',message,u,destination)
             core.db.audit(c,u,'SEND_BACK','BRANCH INVOICE',inv['invoice_no'],f'type={kind}; details={detail}; stock unchanged')
             c.commit()
-            return f'Goods discrepancy sent back to {source} for {inv[\"invoice_no\"]}. The invoice remains pending and stock has not moved.'
+            return f'Goods discrepancy sent back to issuing branch {source} for {invoice_no}. The invoice remains pending and stock has not moved.'
         if action in ('approve','reject'):
             if not branch_invoice_can_act_for(u,destination):
                 raise PermissionError('Only an authorised employee assigned to the receiving branch can approve or reject this delivery.')
@@ -2304,8 +2305,7 @@ def customers_page(u,query=None,csrf=''):
     branch_credit_rows=[]
     try:
         ensure_branch_invoice_schema()
-        bsql=\"\"\"SELECT i.invoice_no,i.total,i.due_date,i.created_at,i.payment_terms,sb.name source_name,db.name destination_name,COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id),0) paid FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='APPROVED'\"\"\"
-        bargs=()
+        bsql='''SELECT i.invoice_no,i.total,i.due_date,i.created_at,i.payment_terms,sb.name source_name,db.name destination_name,COALESCE((SELECT SUM(p.amount) FROM branch_invoice_payments p WHERE p.invoice_id=i.id),0) paid FROM branch_invoices i JOIN branches sb ON sb.id=i.source_branch_id JOIN branches db ON db.id=i.destination_branch_id WHERE i.status='APPROVED'''\n        bargs=()
         if branch_id is not None:
             bsql+=' AND i.source_branch_id=?'; bargs=(int(branch_id),)
         bsql+=' ORDER BY i.id DESC LIMIT 200'
