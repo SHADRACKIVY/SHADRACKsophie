@@ -1281,10 +1281,12 @@ def branch_invoice_action(u, form):
             if amount<=0: raise ValueError('Enter a payment amount greater than zero.')
             if method=='MPESA' and not re.fullmatch(r'[A-Z0-9]{8,15}',reference):
                 raise ValueError('Enter the M-Pesa transaction code (8–15 letters or numbers).')
-            paid_row=c.execute('SELECT COALESCE(SUM(amount),0) paid FROM branch_invoice_payments WHERE invoice_id=?',(invoice_id,)).fetchone()
+            paid_row=c.execute("SELECT COALESCE(SUM(amount),0) paid FROM branch_invoice_payments WHERE invoice_id=? AND status='CONFIRMED'",(invoice_id,)).fetchone()
+            pending_row=c.execute("SELECT COALESCE(SUM(amount),0) pending FROM branch_invoice_payments WHERE invoice_id=? AND status='PENDING'",(invoice_id,)).fetchone()
             paid=round(float(paid_row['paid'] or 0),2)
-            balance=round(float(inv['total'])-paid,2)
-            if amount>balance+0.009: raise ValueError(f'Payment exceeds the outstanding invoice balance of {money(balance)}.')
+            pending=round(float(pending_row['pending'] or 0),2)
+            balance=round(float(inv['total'])-paid-pending,2)
+            if amount>balance+0.009: raise ValueError(f'Payment exceeds the unallocated invoice balance of {money(max(0,balance))}; this includes payments already awaiting sender confirmation.')
             if reference:
                 duplicate=c.execute('''SELECT 1 FROM branch_invoice_payments WHERE UPPER(reference)=?
                     UNION ALL SELECT 1 FROM sale_payments WHERE UPPER(COALESCE(mpesa_code,''))=?
