@@ -714,7 +714,6 @@ def create_sale(u, data):
         if credit:
             if not customer_id: raise ValueError('Credit sales require a registered customer.')
             if not credit.get('due_date'): raise ValueError('Credit due date is required.')
-            if not credit.get('collateral'): raise ValueError('Collateral held for exchange is required.')
             dt.date.fromisoformat(credit['due_date']); payments=[]; ctype='CREDIT'; credit_payment_mode=True
         else:
             payments=validate_payments(c,payments,total)
