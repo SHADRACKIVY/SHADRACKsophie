@@ -839,6 +839,34 @@ def dashboard(branch_id=None):
     credit_args=(today,int(branch_id)) if branch_id is not None else (today,)
     mp_credit=c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=? AND cp.payment_method="MPESA"'+credit_scope,credit_args).fetchone()
     cash_credit=c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=? AND cp.payment_method="CASH"'+credit_scope,credit_args).fetchone()
+    # Confirmed inter-branch credit invoice payments are recoveries only when
+    # the issuing branch has approved them. Use approval date so the dashboard
+    # reflects the day the payment was actually confirmed, not its submission day.
+    branch_credit_total=branch_credit_cash=branch_credit_mpesa=0.0
+    try:
+        branch_filter=' AND (bi.source_branch_id=? OR bi.destination_branch_id=?)' if branch_id is not None else ''
+        branch_filter_args=(int(branch_id),int(branch_id)) if branch_id is not None else ()
+        branch_credit_total=float(c.execute(
+            "SELECT COALESCE(SUM(bp.amount),0) v FROM branch_invoice_payments bp "
+            "JOIN branch_invoices bi ON bi.id=bp.invoice_id "
+            "WHERE UPPER(bp.status)='CONFIRMED' AND substr(COALESCE(NULLIF(bp.reviewed_at,''),bp.payment_date),1,10)=?"+branch_filter,
+            (today,)+branch_filter_args).fetchone()['v'] or 0)
+        branch_credit_cash=float(c.execute(
+            "SELECT COALESCE(SUM(bp.amount),0) v FROM branch_invoice_payments bp "
+            "JOIN branch_invoices bi ON bi.id=bp.invoice_id "
+            "WHERE UPPER(bp.status)='CONFIRMED' AND UPPER(bp.payment_method)='CASH' "
+            "AND substr(COALESCE(NULLIF(bp.reviewed_at,''),bp.payment_date),1,10)=?"+branch_filter,
+            (today,)+branch_filter_args).fetchone()['v'] or 0)
+        branch_credit_mpesa=float(c.execute(
+            "SELECT COALESCE(SUM(bp.amount),0) v FROM branch_invoice_payments bp "
+            "JOIN branch_invoices bi ON bi.id=bp.invoice_id "
+            "WHERE UPPER(bp.status)='CONFIRMED' AND UPPER(bp.payment_method) IN ('MPESA','M-PESA') "
+            "AND substr(COALESCE(NULLIF(bp.reviewed_at,''),bp.payment_date),1,10)=?"+branch_filter,
+            (today,)+branch_filter_args).fetchone()['v'] or 0)
+    except Exception:
+        # Keep normal customer credit recovery totals available on databases
+        # where the branch-invoice feature has not yet been initialized.
+        branch_credit_total=branch_credit_cash=branch_credit_mpesa=0.0
     # Sales cash/M-Pesa are payments against today's sales only. Previous-invoice
     # recoveries remain separate so sales revenue reconciles without double counting.
     mp={'v':float(mp_sale['v'] or 0)}
@@ -851,10 +879,10 @@ def dashboard(branch_id=None):
     stock_scope=' AND bs.branch_id=?' if branch_id is not None else ''
     stock_args=(int(branch_id),) if branch_id is not None else ()
     stock=c.execute('SELECT COALESCE(SUM(bs.qty*bs.avg_cost),0) v,COALESCE(SUM(bs.qty*bs.sell_price),0) retail_v,COALESCE(SUM(bs.qty),0) units,SUM(CASE WHEN bs.qty<=bs.reorder_level THEN 1 ELSE 0 END) low FROM branch_stock bs JOIN products p ON p.id=bs.product_id WHERE p.active=1'+stock_scope,stock_args).fetchone()
-    credit_collections=c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=?'+credit_scope,credit_args).fetchone()['v']
+    credit_collections=float(c.execute('SELECT COALESCE(SUM(cp.amount),0) v FROM credit_payments cp JOIN credit_accounts ca ON ca.id=cp.credit_id JOIN sales s ON s.id=ca.sale_id WHERE substr(cp.payment_date,1,10)=?'+credit_scope,credit_args).fetchone()['v'] or 0)+branch_credit_total
     c.close()
     cv=float(cogs['v'] or 0); rev=float(s['v'] or 0)
-    return {'today_sales':rev,'transactions':s['n'],'expenses':p['v'],'mpesa':mp['v'],'cash':cash['v'],'credit_sales':float(credit_sales or 0),'retail_sales':float(channel_sales['retail_revenue'] or 0),'wholesale_sales':float(channel_sales['wholesale_revenue'] or 0),'retail_units':float(channel_units['retail_units'] or 0),'wholesale_units':float(channel_units['wholesale_units'] or 0),'cash_credit_recoveries':float(cash_credit['v'] or 0),'mpesa_credit_recoveries':float(mp_credit['v'] or 0),'credit_collections':float(credit_collections or 0),'today_cogs':cv,'today_gross_profit':float(all_revenue or 0)-cv,'cogs_lines':int(cogs['n'] or 0),'cogs_missing_lines':int(cogs['missing'] or 0),'cogs_estimated_lines':int(cogs['estimated'] or 0),'stock_value':stock['v'],'stock_retail_value':stock['retail_v'],'stock_units':stock['units'],'low_stock':stock['low'] or 0}
+    return {'today_sales':rev,'transactions':s['n'],'expenses':p['v'],'mpesa':mp['v'],'cash':cash['v'],'credit_sales':float(credit_sales or 0),'retail_sales':float(channel_sales['retail_revenue'] or 0),'wholesale_sales':float(channel_sales['wholesale_revenue'] or 0),'retail_units':float(channel_units['retail_units'] or 0),'wholesale_units':float(channel_units['wholesale_units'] or 0),'cash_credit_recoveries':float(cash_credit['v'] or 0)+branch_credit_cash,'mpesa_credit_recoveries':float(mp_credit['v'] or 0)+branch_credit_mpesa,'credit_collections':float(credit_collections or 0),'today_cogs':cv,'today_gross_profit':float(all_revenue or 0)-cv,'cogs_lines':int(cogs['n'] or 0),'cogs_missing_lines':int(cogs['missing'] or 0),'cogs_estimated_lines':int(cogs['estimated'] or 0),'stock_value':stock['v'],'stock_retail_value':stock['retail_v'],'stock_units':stock['units'],'low_stock':stock['low'] or 0}
 
 def live_monitoring(branch_id=None):
     c=db.c(); nowdt=now()
