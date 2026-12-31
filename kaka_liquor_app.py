@@ -627,7 +627,28 @@ function paintMpesaLive(payload){{if(!payload)return;var items=payload.messages|
 function pollMpesaLive(){{var box=document.getElementById('mpesa-live-messages');if(!box)return;fetch('/api/mpesa/live-messages'+(location.search||''),{{cache:'no-store',credentials:'same-origin'}}).then(function(r){{if(r.status===401){{location.href='/login';return null;}}return r.ok?r.json():null;}}).then(paintMpesaLive).catch(function(){{}})}};if(document.getElementById('mpesa-live-messages')){{pollMpesaLive();setInterval(pollMpesaLive,Math.max(2,mpesaPollSeconds)*1000);}}if(window.location.pathname==='/'){{var dashboardRefreshMs=30000;setInterval(function(){{if(document.visibilityState==='visible'&&!document.querySelector('form:focus-within input,form:focus-within select,form:focus-within textarea')){{location.reload();}}}},dashboardRefreshMs);}}var idleMs={idle_ms},lastActivity=0,lastPresenceSent=0;function touch(){{lastActivity=Date.now();if(document.visibilityState==='visible'&&Date.now()-lastPresenceSent>10000){{lastPresenceSent=Date.now();fetch('/api/presence',{{method:'GET',cache:'no-store',credentials:'same-origin'}}).catch(function(){{}});}}}};['click','keydown','touchstart','input','change','scroll'].forEach(function(ev){{document.addEventListener(ev,touch,{{passive:true}})}});setInterval(function(){{if(document.visibilityState==='visible'&&Date.now()-lastActivity<90000&&Date.now()-lastPresenceSent>30000){{lastPresenceSent=Date.now();fetch('/api/presence',{{method:'GET',cache:'no-store',credentials:'same-origin'}}).catch(function(){{}});}}}},15000);if(idleMs>0){{setInterval(function(){{if(Date.now()-lastActivity>=idleMs){{location.href='/logout?auto=1'}}}},1000);}}}})();</script></body></html>'''
 
 FLASH = {}
-CURRENT_HANDLER = None
+
+class _CurrentHandlerContext:
+    """Keep the active HTTP handler isolated per request thread."""
+    def __init__(self):
+        self._local = threading.local()
+
+    def set(self, handler):
+        self._local.handler = handler
+
+    def get(self):
+        return getattr(self._local, 'handler', None)
+
+    def __bool__(self):
+        return self.get() is not None
+
+    def __getattr__(self, name):
+        handler = self.get()
+        if handler is None:
+            raise AttributeError(name)
+        return getattr(handler, name)
+
+CURRENT_HANDLER = _CurrentHandlerContext()
 
 def add_flash(token, msg, kind='success'):
     if token: FLASH.setdefault(token, []).append((kind,msg))
@@ -638,7 +659,7 @@ def pop_flashes(token):
 
 
 def flash_html(handler=None):
-    token = session_token(CURRENT_HANDLER) if CURRENT_HANDLER is not None else ''
+    token = session_token(CURRENT_HANDLER) if bool(CURRENT_HANDLER) else ''
     items=pop_flashes(token)
     html=''.join(f'<div class="flash {esc(k)}">{esc(m)}</div>' for k,m in items)
     if any(k=='success' for k,m in items):
@@ -4452,7 +4473,7 @@ class Handler(BaseHTTPRequestHandler):
         return
     def do_GET(self):
         global CURRENT_HANDLER
-        CURRENT_HANDLER=self
+        CURRENT_HANDLER.set(self)
         _REQUEST_SETTINGS.values=None
         path=urlparse(self.path).path; qs=parse_qs(urlparse(self.path).query)
         try:
