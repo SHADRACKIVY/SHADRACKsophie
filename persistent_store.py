@@ -28,6 +28,22 @@ class PersistentDict(MutableMapping):
                 (self.namespace,str(key),json.dumps(value))
             )
 
+    def setdefault(self, key, default=None):
+        """Atomically create/read a value shared by concurrent server requests."""
+        key = str(key)
+        encoded = json.dumps(default)
+        with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
+            conn.execute(
+                "INSERT INTO montez_runtime_kv(namespace,key,value,updated_at) "
+                "VALUES(%s,%s,%s::jsonb,NOW()) ON CONFLICT(namespace,key) DO NOTHING",
+                (self.namespace, key, encoded)
+            )
+            row = conn.execute(
+                "SELECT value FROM montez_runtime_kv WHERE namespace=%s AND key=%s",
+                (self.namespace, key)
+            ).fetchone()
+        return row["value"] if row is not None else default
+
     def __delitem__(self, key):
         with psycopg.connect(self.database_url) as conn:
             cur=conn.execute(
