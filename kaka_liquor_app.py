@@ -4580,7 +4580,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global CURRENT_HANDLER
-        CURRENT_HANDLER=self
+        CURRENT_HANDLER.set(self)
         _REQUEST_SETTINGS.values=None
         path=unquote(urlparse(self.path).path)
         # Machine-to-machine branch enrollment and replay use JSON + a device token.
@@ -5315,7 +5315,7 @@ def _change_password_post(self,u,form):
 
 old_do_post=Handler.do_POST
 def do_POST(self):
-    global CURRENT_HANDLER; CURRENT_HANDLER=self; path=urlparse(self.path).path
+    global CURRENT_HANDLER; CURRENT_HANDLER.set(self); path=urlparse(self.path).path
     self._multipart_upload=None
     # Dedicated JSON-only route: every failure, including expired sessions and
     # form parsing errors, must be returned as JSON (never the normal HTML page).
