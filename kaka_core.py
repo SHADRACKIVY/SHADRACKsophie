@@ -188,6 +188,11 @@ class DB:
         # Branch stock rows are initialized after all legacy product columns have been migrated.
         c.execute('CREATE INDEX IF NOT EXISTS idx_sales_branch_date ON sales(branch_id,sold_at)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_sales_user_date ON sales(user_id,sold_at)')
+        # Main Reports filters by date/branch, then aggregates payments and expenses.
+        # These supporting indexes prevent repeated scans as transaction history grows.
+        c.execute('CREATE INDEX IF NOT EXISTS idx_sale_payments_sale_method ON sale_payments(sale_id,payment_method)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_expenses_branch_date ON expenses(branch_id,expense_date)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date)')
         # Shared-stock wholesale/retail migration: distinct prices and sale-channel tracking.
         product_cols={r['name'] for r in c.execute('PRAGMA table_info(products)').fetchall()}
         if 'wholesale_price' not in product_cols:
