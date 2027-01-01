@@ -1927,7 +1927,24 @@ def branch_scope_selector(u, query=None, path='/'):
     try: branches=[dict(r) for r in c.execute('SELECT id,name FROM branches WHERE active=1 ORDER BY name').fetchall()]
     finally: c.close()
     opts='<option value="">ALL BRANCHES — COMPANY TOTAL</option>'+''.join(f'<option value="{int(b["id"])}" {"selected" if selected==int(b["id"]) else ""}>{esc(b["name"])}</option>' for b in branches)
-    return f'<section class="card" style="margin-bottom:12px"><form method="get" action="{esc(path)}" class="form-grid"><div><label>Dashboard / Report Branch</label><select name="branch_id" onchange="this.form.submit()">{opts}</select></div><div class="muted" style="align-self:end">Select one branch to view only its stock and transactions, or choose company total.</div></form></section>'
+    return f'<section class="card" style="margin-bottom:12px"><form method="get" action="{esc(path)}" class="form-grid"><div><label>FILTER MAIN REPORTS BY BRANCH</label><select name="branch_id" onchange="this.form.submit()">{opts}</select></div><div class="muted" style="align-self:end">Select one branch to view only its stock and transactions, or choose company total.</div></form></section>'
+
+
+def report_branch_selector(u, query=None, path='/main-reports'):
+    """Always show the report branch scope while preserving role-based access."""
+    if role_name(u) in ('ADMIN','MANAGEMENT'):
+        return branch_scope_selector(u,query,path)
+    bid=branch_scope_for(u,query)
+    c=core.db.c()
+    try:
+        row=c.execute('SELECT name FROM branches WHERE id=? AND active=1',(int(bid),)).fetchone()
+    finally:
+        c.close()
+    branch_name=str(row['name']) if row else 'Assigned branch'
+    return (f'<section class="card" style="margin-bottom:12px">'
+            f'<div class="form-grid"><div><label>REPORT BRANCH</label>'
+            f'<input value="{esc(branch_name)}" disabled></div>'
+            f'<div class="muted" style="align-self:end">Your report access is restricted to your assigned branch.</div></div></section>')
 
 
 def dashboard_greeting(u):
@@ -2462,7 +2479,8 @@ def customers_page(u,query=None,csrf=''):
 
 
 def reports_page(u, form=None, message='', query=None):
-    print(f"[MONTEZ MAIN REPORT] reports_page rendered for user_id={int(u.get('id') or 0)}", flush=True)
+    page_started=time.monotonic()
+    print(f"[MONTEZ MAIN REPORT] reports_page started for user_id={int(u.get('id') or 0)}", flush=True)
     require_perm_user(u,'VIEW_REPORTS')
     scope_src=query if query is not None else (form or {}); branch_id=branch_scope_for(u,scope_src)
     if form:
@@ -2471,11 +2489,36 @@ def reports_page(u, form=None, message='', query=None):
         else: preset='CUSTOM'
     else:
         fd,ft,td,tt,preset=period_from_query(query or {})
-    start=f'{fd} {ft}:00'; end=f'{td} {tt}:59'; rows=[]
-    try:
-        if start>end: raise ValueError('From date/time must be before To date/time.')
-        rows=core.report_data(start,end,branch_id)
-    except Exception as e: message=str(e)
+    start=f'{fd} {ft}:00'; end=f'{td} {tt}:59'
+    page_size=50
+    try: page_no=max(1,int(_qsval(scope_src,'page','1') or 1))
+    except (TypeError,ValueError): page_no=1
+    page_no=min(page_no,100000)
+    summary={'transactions':0,'total':0,'cash':0,'mpesa':0,'units':0,
+             'credit_total':0,'retail_total':0,'wholesale_total':0,
+             'retail_units':0,'wholesale_units':0}
+    rows=[]
+    if start>end:
+        message='From date/time must be before To date/time.'
+    else:
+        summary_started=time.monotonic()
+        try:
+            summary=core.report_summary(start,end,branch_id)
+            print(f'[MONTEZ MAIN REPORT] summary query completed in {time.monotonic()-summary_started:.3f}s',flush=True)
+        except Exception as e:
+            message=str(e)
+            print(f'[MONTEZ MAIN REPORT] summary query failed: {type(e).__name__}: {e}',flush=True)
+    total_transactions=int(summary.get('transactions') or 0)
+    total_pages=max(1,(total_transactions+page_size-1)//page_size)
+    page_no=min(page_no,total_pages)
+    if start<=end:
+        rows_started=time.monotonic()
+        try:
+            rows=core.report_data(start,end,branch_id,limit=page_size,offset=(page_no-1)*page_size)
+            print(f'[MONTEZ MAIN REPORT] receipt page {page_no}/{total_pages} loaded {len(rows)} rows in {time.monotonic()-rows_started:.3f}s',flush=True)
+        except Exception as e:
+            message=message or str(e)
+            print(f'[MONTEZ MAIN REPORT] receipt page failed: {type(e).__name__}: {e}',flush=True)
     product_rows=[]
     try:
         if start<=end: product_rows=core.product_sales_report(start,end,branch_id)
@@ -2494,19 +2537,31 @@ def reports_page(u, form=None, message='', query=None):
     product_exp=f'/report/export?kind=product-sales&start={quote(start)}&end={quote(end)}&branch_id={branch_id or ""}&format={{fmt}}'
     product_table=html_table(['Product','Quantity Sold','Revenue','Cost of Goods Sold','Gross Profit','Transactions'],[[esc(r['product']),f"{float(r['units_sold']):g}",money(r['revenue']),money(r['cogs']),money(r['gross_profit']),r['transactions']] for r in product_rows],'No product sales for selected period.')
     product_units=sum(float(r['units_sold']) for r in product_rows); product_revenue=sum(float(r['revenue']) for r in product_rows)
-    total=sum(float(r['total']) for r in rows); cash=sum(float(r['cash']) for r in rows); mp=sum(float(r['mpesa']) for r in rows); units=sum(float(r['units']) for r in rows)
+    total=float(summary.get('total') or 0); cash=float(summary.get('cash') or 0); mp=float(summary.get('mpesa') or 0); units=float(summary.get('units') or 0)
+    credit_total=float(summary.get('credit_total') or 0)
+    retail_total=float(summary.get('retail_total') or 0)
+    wholesale_total=float(summary.get('wholesale_total') or 0)
+    retail_units=float(summary.get('retail_units') or 0)
+    wholesale_units=float(summary.get('wholesale_units') or 0)
     profit=core.pl_summary(start,end,branch_id) if start<=end else {'revenue':0,'cogs':0,'gross_profit':0,'expenses':0,'net_profit':0,'cogs_missing_lines':0,'cogs_estimated_lines':0,'cogs_coverage_pct':100}
     gross_margin=(100.0*float(profit['gross_profit'])/float(profit['revenue'])) if float(profit['revenue'] or 0) else 0.0
     net_margin=(100.0*float(profit['net_profit'])/float(profit['revenue'])) if float(profit['revenue'] or 0) else 0.0
-    credit_total=sum(float(r['total']) for r in rows if r.get('customer_type')=='CREDIT')
-    retail_total=sum(float(r['total']) for r in rows if (r.get('sale_type') or 'RETAIL')=='RETAIL')
-    wholesale_total=sum(float(r['total']) for r in rows if r.get('sale_type')=='WHOLESALE')
-    retail_units=sum(float(r.get('retail_units') or 0) for r in rows); wholesale_units=sum(float(r.get('wholesale_units') or 0) for r in rows)
     unclassified=total-cash-mp-credit_total
     reconciliation_label='BALANCED' if abs(unclassified)<0.01 else 'CHECK PAYMENT ALLOCATION'
-    selector=branch_scope_selector(u,scope_src,'/?view=main-reports')
-    content=f'''{selector}{notice}<section class="card"><div class="section-head"><div><h2>SALES REPORT & CHANNEL RECONCILIATION</h2><div class="muted">Viewing period: {esc(start)} → {esc(end)} · Sales include retail, wholesale and credit invoices. Credit recoveries are excluded from sales revenue.</div></div><span class="pill">{esc(preset)}</span></div>{range_toolbar('/?view=main-reports',fd,ft,td,tt,branch_id)}<div class="grid kpis" style="margin-top:12px"><section class="card kpi"><div class="label">TOTAL SALES</div><strong>{money(total)}</strong></section><section class="card kpi"><div class="label">CASH SALES</div><strong>{money(cash)}</strong></section><section class="card kpi"><div class="label">M-PESA SALES</div><strong>{money(mp)}</strong></section><section class="card kpi"><div class="label">CREDIT SALES</div><strong>{money(credit_total)}</strong></section><section class="card kpi"><div class="label">RETAIL SALES</div><strong>{money(retail_total)}</strong><div class="muted">{retail_units:,.3f} units</div></section><section class="card kpi"><div class="label">WHOLESALE SALES</div><strong>{money(wholesale_total)}</strong><div class="muted">{wholesale_units:,.3f} units</div></section><section class="card kpi"><div class="label">TOTAL UNITS</div><strong>{units:,.3f}</strong></section><section class="card kpi"><div class="label">COST OF GOODS SOLD</div><strong>{money(profit['cogs'])}</strong></section><section class="card kpi"><div class="label">GROSS PROFIT</div><strong>{money(profit['gross_profit'])}</strong><div class="muted">Gross margin: {gross_margin:.2f}%</div></section><section class="card kpi"><div class="label">DAILY EXPENSES</div><strong>{money(profit['expenses'])}</strong></section><section class="card kpi"><div class="label">NET PROFIT / (LOSS)</div><strong>{money(profit['net_profit'])}</strong><div class="muted">Net margin: {net_margin:.2f}%</div></section><section class="card kpi"><div class="label">PAYMENT RECONCILIATION</div><strong>{esc(reconciliation_label)}</strong><div class="muted">Cash + M-Pesa + Credit = Sales</div></section></div><div class="muted" style="margin-top:8px">Unclassified difference: {money(unclassified)} · Credit recoveries on older invoices are reported separately.</div><div class="notice" style="margin-top:10px"><b>PROFIT CALCULATION:</b> Sales Revenue {money(profit['revenue'])} − Cost of Goods Sold {money(profit['cogs'])} = Gross Profit {money(profit['gross_profit'])}. Gross Profit {money(profit['gross_profit'])} − Daily Expenses {money(profit['expenses'])} = <b>Net Profit / (Loss) {money(profit['net_profit'])}</b>.</div>{('<div class="flash error" style="margin-top:10px">COGS WARNING: '+str(profit['cogs_missing_lines'])+' sale line(s) have missing unit cost and '+str(profit['cogs_estimated_lines'])+' historic line(s) use estimated current average cost. Profit may be inaccurate until costs are corrected.</div>') if (profit['cogs_missing_lines'] or profit['cogs_estimated_lines']) else ''}<div class="actions no-print" style="margin-top:10px"><button type="button" class="btn" onclick="window.print()">PRINT REPORT</button><a class="btn" href="{exp.format(fmt='pdf')}">DOWNLOAD PDF</a><a class="btn" href="{exp.format(fmt='xlsx')}">DOWNLOAD EXCEL</a></div></section><section class="card report-print" style="margin-top:14px"><div class="report-head"><div><h2>{esc(APP_NAME)}</h2><div class="muted">Period: {esc(start)} → {esc(end)} · Generated by {esc(u['full_name'])} @{esc(u['username'])} at {now()}</div></div></div><div class="notice" style="margin:12px 0"><b>DAILY / PERIOD PROFIT SUMMARY</b><br>Sales Revenue: {money(profit['revenue'])} · Cost of Goods Sold: {money(profit['cogs'])} · <b>Gross Profit: {money(profit['gross_profit'])}</b> · Daily Expenses: {money(profit['expenses'])} · <b>Net Profit / (Loss): {money(profit['net_profit'])}</b><br>Gross Margin: {gross_margin:.2f}% · Net Margin: {net_margin:.2f}%</div>{table}</section><section class="card report-print" style="margin-top:14px"><div class="section-head"><div><h2>Product Sales & Revenue Breakdown</h2><div class="muted">{product_units:,.3f} units sold · {money(product_revenue)} product-line revenue</div></div></div>{product_table}</section>'''
-    return layout(u,'MAIN REPORTS',content,'/?view=main-reports','End day, week, monthly and custom reporting')
+    page_from=(page_no-1)*page_size+1 if total_transactions else 0
+    page_to=min(page_no*page_size,total_transactions)
+    page_base=(f'/main-reports?from_date={quote(fd)}&from_time={quote(ft)}'
+               f'&to_date={quote(td)}&to_time={quote(tt)}&branch_id={quote(str(branch_id or ""))}')
+    prev_link=(f'<a class="btn" href="{page_base}&page={page_no-1}">PREVIOUS</a>' if page_no>1 else '')
+    next_link=(f'<a class="btn" href="{page_base}&page={page_no+1}">NEXT</a>' if page_no<total_pages else '')
+    pagination_html=(f'<div class="actions no-print" style="margin-top:12px;justify-content:space-between">'
+                     f'<span class="muted">Showing {page_from:,}–{page_to:,} of {total_transactions:,} sales · Page {page_no} of {total_pages}</span>'
+                     f'<div class="actions">{prev_link}{next_link}</div></div>')
+    selector=report_branch_selector(u,scope_src,'/main-reports')
+    content=f'''{selector}{notice}<section class="card"><div class="section-head"><div><h2>SALES REPORT & CHANNEL RECONCILIATION</h2><div class="muted">Viewing period: {esc(start)} → {esc(end)} · Sales include retail, wholesale and credit invoices. Credit recoveries are excluded from sales revenue.</div></div><span class="pill">{esc(preset)}</span></div>{range_toolbar('/main-reports',fd,ft,td,tt,branch_id)}<div class="grid kpis" style="margin-top:12px"><section class="card kpi"><div class="label">TOTAL SALES</div><strong>{money(total)}</strong></section><section class="card kpi"><div class="label">CASH SALES</div><strong>{money(cash)}</strong></section><section class="card kpi"><div class="label">M-PESA SALES</div><strong>{money(mp)}</strong></section><section class="card kpi"><div class="label">CREDIT SALES</div><strong>{money(credit_total)}</strong></section><section class="card kpi"><div class="label">RETAIL SALES</div><strong>{money(retail_total)}</strong><div class="muted">{retail_units:,.3f} units</div></section><section class="card kpi"><div class="label">WHOLESALE SALES</div><strong>{money(wholesale_total)}</strong><div class="muted">{wholesale_units:,.3f} units</div></section><section class="card kpi"><div class="label">TOTAL UNITS</div><strong>{units:,.3f}</strong></section><section class="card kpi"><div class="label">COST OF GOODS SOLD</div><strong>{money(profit['cogs'])}</strong></section><section class="card kpi"><div class="label">GROSS PROFIT</div><strong>{money(profit['gross_profit'])}</strong><div class="muted">Gross margin: {gross_margin:.2f}%</div></section><section class="card kpi"><div class="label">DAILY EXPENSES</div><strong>{money(profit['expenses'])}</strong></section><section class="card kpi"><div class="label">NET PROFIT / (LOSS)</div><strong>{money(profit['net_profit'])}</strong><div class="muted">Net margin: {net_margin:.2f}%</div></section><section class="card kpi"><div class="label">PAYMENT RECONCILIATION</div><strong>{esc(reconciliation_label)}</strong><div class="muted">Cash + M-Pesa + Credit = Sales</div></section></div><div class="muted" style="margin-top:8px">Unclassified difference: {money(unclassified)} · Credit recoveries on older invoices are reported separately.</div><div class="notice" style="margin-top:10px"><b>PROFIT CALCULATION:</b> Sales Revenue {money(profit['revenue'])} − Cost of Goods Sold {money(profit['cogs'])} = Gross Profit {money(profit['gross_profit'])}. Gross Profit {money(profit['gross_profit'])} − Daily Expenses {money(profit['expenses'])} = <b>Net Profit / (Loss) {money(profit['net_profit'])}</b>.</div>{('<div class="flash error" style="margin-top:10px">COGS WARNING: '+str(profit['cogs_missing_lines'])+' sale line(s) have missing unit cost and '+str(profit['cogs_estimated_lines'])+' historic line(s) use estimated current average cost. Profit may be inaccurate until costs are corrected.</div>') if (profit['cogs_missing_lines'] or profit['cogs_estimated_lines']) else ''}<div class="actions no-print" style="margin-top:10px"><button type="button" class="btn" onclick="window.print()">PRINT REPORT</button><a class="btn" href="{exp.format(fmt='pdf')}">DOWNLOAD PDF</a><a class="btn" href="{exp.format(fmt='xlsx')}">DOWNLOAD EXCEL</a></div></section><section class="card report-print" style="margin-top:14px"><div class="report-head"><div><h2>{esc(APP_NAME)}</h2><div class="muted">Period: {esc(start)} → {esc(end)} · Generated by {esc(u['full_name'])} @{esc(u['username'])} at {now()}</div></div></div><div class="notice" style="margin:12px 0"><b>DAILY / PERIOD PROFIT SUMMARY</b><br>Sales Revenue: {money(profit['revenue'])} · Cost of Goods Sold: {money(profit['cogs'])} · <b>Gross Profit: {money(profit['gross_profit'])}</b> · Daily Expenses: {money(profit['expenses'])} · <b>Net Profit / (Loss): {money(profit['net_profit'])}</b><br>Gross Margin: {gross_margin:.2f}% · Net Margin: {net_margin:.2f}%</div>{table}{pagination_html}</section><section class="card report-print" style="margin-top:14px"><div class="section-head"><div><h2>Product Sales & Revenue Breakdown</h2><div class="muted">{product_units:,.3f} units sold · {money(product_revenue)} product-line revenue</div></div></div>{product_table}</section>'''
+    rendered=layout(u,'MAIN REPORTS',content,'/main-reports','End day, week, monthly and custom reporting')
+    print(f'[MONTEZ MAIN REPORT] complete in {time.monotonic()-page_started:.3f}s; page={page_no}/{total_pages}; sales={total_transactions}; branch={branch_id or "ALL"}; html_bytes={len(rendered.encode("utf-8"))}',flush=True)
+    return rendered
 
 def product_price_list_rows(branch_id=None):
     """Use branch prices for one outlet or stock-weighted average prices for the company total."""
