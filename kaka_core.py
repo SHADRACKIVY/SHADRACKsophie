@@ -937,10 +937,81 @@ def product_sales_report(start,end,branch_id=None):
         return [dict(r) for r in rows]
     finally: c.close()
 
-def report_data(start,end,branch_id=None):
-    c=db.c(); scope=' AND s.branch_id=?' if branch_id is not None else ''
+def report_summary(start,end,branch_id=None):
+    """Calculate whole-period report totals without loading every receipt into Python."""
+    c=db.c()
+    scope=' AND branch_id=?' if branch_id is not None else ''
     args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
-    rows=c.execute("""SELECT s.id sale_id,s.branch_id,s.sale_type,s.receipt_no,s.sold_at,COALESCE(cu.full_name,'Walk-in Customer') customer,s.customer_type,COALESCE(u.full_name,'') attended_by,COALESCE(SUM(sl.qty),0) units,COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units,s.total,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='CASH'),0) cash,COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='MPESA'),0) mpesa FROM sales s LEFT JOIN customers cu ON cu.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN sale_lines sl ON sl.sale_id=s.id WHERE s.sold_at BETWEEN ? AND ?"""+scope+" GROUP BY s.id,cu.full_name,u.full_name ORDER BY s.sold_at DESC",args).fetchall(); c.close(); return [dict(r) for r in rows]
+    try:
+        row=c.execute("""
+            WITH filtered_sales AS (
+                SELECT id,sale_type,customer_type,total
+                FROM sales WHERE sold_at BETWEEN ? AND ?""" + scope + """
+            ),
+            line_totals AS (
+                SELECT sl.sale_id,
+                    SUM(sl.qty) units,
+                    SUM(CASE WHEN fs.sale_type='RETAIL' THEN sl.qty ELSE 0 END) retail_units,
+                    SUM(CASE WHEN fs.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END) wholesale_units
+                FROM filtered_sales fs
+                JOIN sale_lines sl ON sl.sale_id=fs.id
+                GROUP BY sl.sale_id
+            ),
+            payment_totals AS (
+                SELECT sp.sale_id,
+                    SUM(CASE WHEN sp.payment_method='CASH' THEN sp.amount ELSE 0 END) cash,
+                    SUM(CASE WHEN sp.payment_method='MPESA' THEN sp.amount ELSE 0 END) mpesa
+                FROM filtered_sales fs
+                JOIN sale_payments sp ON sp.sale_id=fs.id
+                GROUP BY sp.sale_id
+            )
+            SELECT COUNT(*) transactions,
+                COALESCE(SUM(fs.total),0) total,
+                COALESCE(SUM(pt.cash),0) cash,
+                COALESCE(SUM(pt.mpesa),0) mpesa,
+                COALESCE(SUM(lt.units),0) units,
+                COALESCE(SUM(CASE WHEN fs.customer_type='CREDIT' THEN fs.total ELSE 0 END),0) credit_total,
+                COALESCE(SUM(CASE WHEN fs.sale_type='RETAIL' THEN fs.total ELSE 0 END),0) retail_total,
+                COALESCE(SUM(CASE WHEN fs.sale_type='WHOLESALE' THEN fs.total ELSE 0 END),0) wholesale_total,
+                COALESCE(SUM(lt.retail_units),0) retail_units,
+                COALESCE(SUM(lt.wholesale_units),0) wholesale_units
+            FROM filtered_sales fs
+            LEFT JOIN line_totals lt ON lt.sale_id=fs.id
+            LEFT JOIN payment_totals pt ON pt.sale_id=fs.id
+        """,args).fetchone()
+        return dict(row)
+    finally:
+        c.close()
+
+
+def report_data(start,end,branch_id=None,limit=None,offset=0):
+    """Return receipt details; optional paging keeps the report page responsive."""
+    c=db.c()
+    scope=' AND s.branch_id=?' if branch_id is not None else ''
+    args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
+    sql="""SELECT s.id sale_id,s.branch_id,s.sale_type,s.receipt_no,s.sold_at,
+        COALESCE(cu.full_name,'Walk-in Customer') customer,s.customer_type,
+        COALESCE(u.full_name,'') attended_by,COALESCE(SUM(sl.qty),0) units,
+        COALESCE(SUM(CASE WHEN s.sale_type='RETAIL' THEN sl.qty ELSE 0 END),0) retail_units,
+        COALESCE(SUM(CASE WHEN s.sale_type='WHOLESALE' THEN sl.qty ELSE 0 END),0) wholesale_units,
+        s.total,
+        COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='CASH'),0) cash,
+        COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id=s.id AND payment_method='MPESA'),0) mpesa
+        FROM sales s
+        LEFT JOIN customers cu ON cu.id=s.customer_id
+        LEFT JOIN users u ON u.id=s.user_id
+        LEFT JOIN sale_lines sl ON sl.sale_id=s.id
+        WHERE s.sold_at BETWEEN ? AND ?""" + scope + """
+        GROUP BY s.id,cu.full_name,u.full_name
+        ORDER BY s.sold_at DESC,s.id DESC"""
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        args = args + (max(1,int(limit)),max(0,int(offset)))
+    try:
+        rows=c.execute(sql,args).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        c.close()
 
 def stock_report(start,end,branch_id=None):
     """Return stock report rows using a fixed number of grouped queries, not N+1 queries."""
@@ -1096,24 +1167,49 @@ def ledger_data(start,end,branch_id=None):
     rows.sort(key=lambda x:x[0],reverse=True); return rows
 
 def pl_summary(start,end,branch_id=None):
-    """Profit and loss using sale-time cost snapshots and optional branch scope."""
-    c=db.c(); scope=' AND s.branch_id=?' if branch_id is not None else ''
+    """Calculate P&L with indexed date/branch scans and sale-time cost snapshots."""
+    c=db.c()
+    sales_scope=' AND s.branch_id=?' if branch_id is not None else ''
+    line_scope=' AND s.branch_id=?' if branch_id is not None else ''
+    expense_scope=' AND branch_id=?' if branch_id is not None else ''
     args=(start,end,int(branch_id)) if branch_id is not None else (start,end)
+    eargs=(start,end,int(branch_id)) if branch_id is not None else (start,end)
     try:
-        r=c.execute("""SELECT COALESCE(SUM(s.total),0) revenue,
-            COALESCE(SUM((SELECT COALESCE(SUM(sl.qty*sl.unit_cost),0) FROM sale_lines sl WHERE sl.sale_id=s.id)),0) cogs
-            FROM sales s WHERE s.sold_at BETWEEN ? AND ?"""+scope,args).fetchone()
-        expense_scope=' AND branch_id=?' if branch_id is not None else ''
-        eargs=(start,end,int(branch_id)) if branch_id is not None else (start,end)
-        e=c.execute('SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE expense_date BETWEEN ? AND ?'+expense_scope,eargs).fetchone()
-        coverage=c.execute("""SELECT COUNT(*) total_lines,
-            SUM(CASE WHEN COALESCE(sl.cogs_cost_source,'RECORDED')='MISSING_COST' OR COALESCE(sl.unit_cost,0)<=0 THEN 1 ELSE 0 END) missing_lines,
-            SUM(CASE WHEN COALESCE(sl.cogs_cost_source,'RECORDED')='ESTIMATED_CURRENT_AVG_COST' THEN 1 ELSE 0 END) estimated_lines
-            FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id WHERE s.sold_at BETWEEN ? AND ?"""+scope,args).fetchone()
-    finally: c.close()
-    rev=float(r['revenue']); cogs=float(r['cogs']); exp=float(e['v']); gp=rev-cogs; np=gp-exp
-    total_lines=int(coverage['total_lines'] or 0); missing_lines=int(coverage['missing_lines'] or 0); estimated_lines=int(coverage['estimated_lines'] or 0)
-    return {'revenue':rev,'cogs':cogs,'expenses':exp,'gross_profit':gp,'net_profit':np,'cogs_lines':total_lines,'cogs_missing_lines':missing_lines,'cogs_estimated_lines':estimated_lines,'cogs_coverage_pct':((total_lines-missing_lines-estimated_lines)/total_lines*100.0 if total_lines else 100.0)}
+        revenue_row=c.execute(
+            'SELECT COALESCE(SUM(s.total),0) revenue FROM sales s WHERE s.sold_at BETWEEN ? AND ?'+sales_scope,
+            args
+        ).fetchone()
+        cogs_row=c.execute(
+            '''SELECT COALESCE(SUM(sl.qty*sl.unit_cost),0) cogs
+               FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+               WHERE s.sold_at BETWEEN ? AND ?'''+line_scope,
+            args
+        ).fetchone()
+        expense_row=c.execute(
+            'SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE expense_date BETWEEN ? AND ?'+expense_scope,
+            eargs
+        ).fetchone()
+        coverage=c.execute(
+            """SELECT COUNT(*) total_lines,
+                SUM(CASE WHEN COALESCE(sl.cogs_cost_source,'RECORDED')='MISSING_COST' OR COALESCE(sl.unit_cost,0)<=0 THEN 1 ELSE 0 END) missing_lines,
+                SUM(CASE WHEN COALESCE(sl.cogs_cost_source,'RECORDED')='ESTIMATED_CURRENT_AVG_COST' THEN 1 ELSE 0 END) estimated_lines
+               FROM sale_lines sl JOIN sales s ON s.id=sl.sale_id
+               WHERE s.sold_at BETWEEN ? AND ?"""+line_scope,
+            args
+        ).fetchone()
+    finally:
+        c.close()
+    rev=float(revenue_row['revenue'] or 0)
+    cogs=float(cogs_row['cogs'] or 0)
+    exp=float(expense_row['v'] or 0)
+    gp=rev-cogs
+    np=gp-exp
+    total_lines=int(coverage['total_lines'] or 0)
+    missing_lines=int(coverage['missing_lines'] or 0)
+    estimated_lines=int(coverage['estimated_lines'] or 0)
+    return {'revenue':rev,'cogs':cogs,'expenses':exp,'gross_profit':gp,'net_profit':np,
+        'cogs_lines':total_lines,'cogs_missing_lines':missing_lines,'cogs_estimated_lines':estimated_lines,
+        'cogs_coverage_pct':((total_lines-missing_lines-estimated_lines)/total_lines*100.0 if total_lines else 100.0)}
 
 def monthly_ranges(reference=None):
     base=reference or now()
